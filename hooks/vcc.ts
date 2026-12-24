@@ -6,6 +6,7 @@ import type { SessionMessage } from 'claude-code'
 import {
   clip,
   clipSentence,
+  clipTokens,
   estimateTokens,
   firstLine,
   hasCjk,
@@ -20,6 +21,11 @@ export type EntryTool = {
   input: Record<string, unknown>
   text: string
   isError: boolean
+  /** Hardened renderer: tool call and result evidence are distinct rows. */
+  id?: string
+  callIndex?: number
+  resultIndex?: number
+  status?: 'failed'|'succeeded'|'unknown'|'ignored'
 }
 
 /** One user or assistant message as blackhole keeps it: archived, searched, observed. */
@@ -550,19 +556,6 @@ const USER_BRIEF_TOKENS = 256
 const ASSISTANT_BRIEF_TOKENS = 200
 const BRIEF_MAX_LINES = 120
 
-const clipTokens = (text: string, tokens: number): string => {
-  if (estimateTokens(text) <= tokens) return text
-  // Shrink by characters until the estimate fits.
-  let hi = text.length
-  let lo = 0
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2)
-    if (estimateTokens(text.slice(0, mid)) <= tokens) lo = mid
-    else hi = mid - 1
-  }
-  return `${text.slice(0, lo)}…`
-}
-
 const compressBash = (command: string, max = 120): string =>
   clip(
     command
@@ -711,12 +704,15 @@ export const buildCurrentState = (entries: Entry[], cwd?: string): string[] => {
   const tellsOutcome = (t: EntryTool): boolean =>
     t.name === 'Bash' && typeof t.input.command === 'string' && !isReadOnly(t.input.command) && t.text.trim().length > 0
   tools.forEach(({t,index}, i) => {
-    const result = t.isError
+    const result = t.status==='succeeded' && t.resultIndex!==undefined
+      ? ` → [tool_success] ${firstLine(t.text,160)}`
+      : t.isError
       ? ` → [tool_error] ${errorLine(t.text)}`
       : i >= tools.length - STATE_TOOL_RESULTS && tellsOutcome(t)
         ? ` → ${firstLine(t.text, 160)}`
         : ''
-    out.push(`Then: ${toolOneLiner(t, cwd)}${result}${indexSuffix(index)}`)
+    const evidence=t.callIndex!==undefined&&t.resultIndex!==undefined? ` (call #${t.callIndex}; result #${t.resultIndex})` : indexSuffix(index)
+    out.push(`Then: ${toolOneLiner(t, cwd)}${result}${evidence}`)
   })
   return out
 }

@@ -6,14 +6,14 @@ import { writeFileSync } from 'node:fs'
 import { Archive, rowsFor, tokenEstimate, parentOf } from '../hooks/archive-v1.ts'
 import { compact, RecallService, defaults } from '../hooks/engine-v1.ts'
 import { buildIndex, HybridIndex } from '../hooks/hybrid.ts'
-import { updateState, emptyState } from '../hooks/state-v1.ts'
+import { updateState, emptyState, makeSummary } from '../hooks/state-v1.ts'
 import { estimateTokens } from '../hooks/text.ts'
 import { toEntries, buildSections, mergeSections, formatSummary, isSummaryText } from './upstream/vcc.ts'
 import { archiveEntries, corpus, loadSections, saveSections } from './upstream/store.ts'
 import { recall } from './upstream/recall.ts'
 import { emptyLedger } from './upstream/memory.ts'
 import { hashId } from './upstream/text.ts'
-import { u,a,t,tools,discussion,mixed,recallFixture,queries } from './fixtures.mjs'
+import { u,a,t,resultRow,tools,discussion,mixed,recallFixture,queries } from './fixtures.mjs'
 const cfg=defaults, repeats=3, cwd='/work/app'
 const median=a=>a.sort((a,b)=>a-b)[Math.floor(a.length/2)]
 const round=n=>Math.round(n*100)/100
@@ -21,7 +21,17 @@ const tmp=await mkdtemp(join(tmpdir(),'blackhole-bench-'))
 const dirs=async p=>{await mkdir(p,{recursive:true});return p}
 const exists=async p=>{try{await stat(p);return true}catch{return false}}
 const sumSize=async p=>{let n=0;for(const ent of await readdir(p,{withFileTypes:true})){const f=join(p,ent.name);n+=ent.isDirectory()?await sumSize(f):(await stat(f)).size}return n}
-const forkIo=dir=>({read:p=>readFile(join(dir,p),'utf8'),write:async(p,x)=>{await mkdir(dirname(join(dir,p)),{recursive:true});await writeFile(join(dir,p),x)},exists:p=>exists(join(dir,p))})
+// The synthetic benchmark owns a fresh temporary directory and uses one
+// writer per archive. This version adapter simulates the host CAS contract
+// for timing only; it is not a cross-process implementation.
+const forkIo=dir=>{
+ const versions=new Map();let tick=0
+ const path=p=>join(dir,p)
+ const write=async(p,x)=>{await mkdir(dirname(path(p)),{recursive:true});await writeFile(path(p),x);versions.set(p,++tick)}
+ const version=async p=>await exists(path(p))?(versions.get(p)??1):0
+ return {read:p=>readFile(path(p),'utf8'),write,exists:p=>exists(path(p)),version,
+  writeIfVersion:async(p,x,v)=>{if(await version(p)!==v)return false;await write(p,x);return true}}
+}
 const origIo=(dir,m)=>({dir,read:p=>readFile(p,'utf8'),write:async(p,x)=>{await mkdir(dirname(p),{recursive:true});await writeFile(p,x)},exists,now:async()=>1,messages:async()=>m})
 async function original(m,dir){
  const io=origIo(dir,m)
@@ -51,7 +61,7 @@ async function measure(name,m){
 // new rows on both sides and retain each implementation's own prior summary.
 // This exposes the cost of verifying all reachable history before replacement.
 async function measureEpochs(){
- const rows=tools(), groups=[rows.slice(0,13),rows.slice(13,25),rows.slice(25,37),rows.slice(37)]
+ const rows=tools(), groups=[rows.slice(0,19),rows.slice(19,37),rows.slice(37,55),rows.slice(55)]
  const stats=groups.map((group,i)=>({epoch:i+1,new_tokens_est:tokenEstimate(rowsFor(group,null,0)),old:[],next:[],oldSummary:[],newSummary:[],oldDisk:[],newDisk:[]}))
  for(let i=0;i<repeats;i++){
   const od=await dirs(join(tmp,'epochs-old-'+i)),nd=await dirs(join(tmp,'epochs-new-'+i)), ar=new Archive(forkIo(nd))
@@ -88,8 +98,8 @@ try{
  }
  const neg=[u('Implement login.'),u('Do not deploy on Fridays.'),u('The database must remain read-only.'),u('Never commit generated files.')]
  const oldNeg=buildSections(toEntries(neg)).userPreferences,newNeg=updateState(emptyState(),rowsFor(neg,null,0)).constraints
- const fail=[u('Fix tests'),a('',[t('1','Bash',{command:'pnpm test auth'},'FAIL auth.test.ts',true),t('2','Bash',{command:'pnpm test billing'},'PASS billing.test.ts')])]
- const err=[a('',[t('1','Bash',{command:'pnpm test auth'},'FAIL auth.test.ts',true)])],pass=[a('',[t('2','Bash',{command:'pnpm test auth'},'PASS auth.test.ts')])]
+ const fail=[u('Fix tests'),a('',[t('1','Bash',{command:'cd /work/app && pnpm test auth'},'FAIL auth.test.ts',true),t('2','Bash',{command:'pnpm test billing'},'PASS billing.test.ts')])]
+ const err=[a('',[t('1','Bash',{command:'cd /work/app && pnpm test auth'},'FAIL auth.test.ts',true)])],pass=[a('',[t('2','Bash',{command:'cd /work/app && pnpm test auth'},'PASS auth.test.ts')])]
  const oldStale=mergeSections(buildSections(toEntries(err)),buildSections(toEntries(pass))).outstandingContext
  const newStale=updateState(updateState(emptyState(),rowsFor(err,null,0)),rowsFor(pass,'a'.repeat(24),1)).pending
  const huge=[u('Read tool output'),a('',[t('x','Read',{file_path:'x.txt'},'x'.repeat(33000)+'MAGIC_TAIL')])]
@@ -98,14 +108,20 @@ try{
  const oi=origIo(od,[]);await archiveEntries(oi,toEntries(cycle1),1);await archiveEntries(oi,toEntries(cycle2),2)
  const ar=new Archive(forkIo(nd)),h1=await compact(ar,cycle1,cfg,'manual',1),h2=await compact(ar,[...h1.messages,...cycle2],cfg,'manual',2)
  const hugeDir=await dirs(join(tmp,'huge')),ha=new Archive(forkIo(hugeDir)),hr=await compact(ha,huge,cfg,'manual',1)
+ const readLog=a('',[t('read-log','Read',{file_path:'/work/app/error.log'},'ERROR: historical application error')])
+ const pairedLog=[u('Inspect the log'),readLog,resultRow(readLog)]
+ const separateSuccess=[u('Run the authentication tests'),a('',[{tool_use_id:'verify',tool:'Bash',input:{command:'cd /work/app && pnpm test auth'}}]),{role:'user',text:'',toolUses:[],toolResults:[{tool_use_id:'verify',text:'PASS all 102 tests',isError:false}]}]
+ const resultRows=rowsFor(separateSuccess,null,0)
  const fidelity={
   constraints:{original:oldNeg.length,hardened:newNeg.length,total:3},
   unrelated_test_failure_preserved:{original:buildSections(toEntries(fail)).outstandingContext.length===1,hardened:updateState(emptyState(),rowsFor(fail,null,0)).pending.length===1},
   resolved_error_cleared:{original:oldStale.length===0,hardened:newStale.length===0},
   repeated_rows_preserved:{original:(await corpus(oi,[])).length,hardened:(await ar.chain(parentOf(h2.messages))).reduce((n,e)=>n+e.count,0),total:4},
-  long_output_tail_preserved:{original:toEntries(huge)[1].tools[0].text.includes('MAGIC_TAIL'),hardened:(await ha.row(hr.epoch,1)).message.toolUses[0].text.endsWith('MAGIC_TAIL')}
+  long_output_tail_preserved:{original:toEntries(huge)[1].tools[0].text.includes('MAGIC_TAIL'),hardened:(await ha.row(hr.epoch,1)).message.toolUses[0].text.endsWith('MAGIC_TAIL')},
+  historical_error_log_not_failed_read:{original:buildSections(toEntries(pairedLog)).outstandingContext.length===0,hardened:updateState(emptyState(),rowsFor(pairedLog,null,0),cwd).pending.length===0},
+  separate_success_visible_in_summary:{original:formatSummary({sections:buildSections(toEntries(separateSuccess),cwd)}).includes('PASS all 102 tests'),hardened:makeSummary(updateState(emptyState(),resultRows,cwd),resultRows,cfg.summaryTokens).includes('PASS all 102 tests')}
  }
- const out={upstream_commit:'d0c46c8cd3ce58231e2cb38385af9b063cb4834d',node:process.version,configuration:{repeats,original_OM:'off',hardened:cfg},workloads,multi_epoch:multiEpoch,accuracy,retrieval,fidelity,additional_model_calls:{original:0,hardened:0},limitations:['synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation','wall time includes local filesystem I/O, archive verification, index build, summary; excludes host/plugin overhead','original recall reloads raw archive, fork cold reads index and relevant packs, warm reuses local in-process cache','retrieval top-k curated small benchmark, not general semantic recall measurement','four-epoch workload uses each implementation’s own preceding summary and identical new rows; hardened verifies all reachable archives each epoch']}
+ const out={upstream_commit:'d0c46c8cd3ce58231e2cb38385af9b063cb4834d',node:process.version,configuration:{repeats,original_OM:'off',hardened:cfg,tool_result_fixtures:'assistant success omits isError; paired user results contain boolean isError'},workloads,multi_epoch:multiEpoch,accuracy,retrieval,fidelity,additional_model_calls:{original:0,hardened:0},limitations:['synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation','wall time includes local filesystem I/O, archive verification, index build, summary; single-writer timing adapter simulates host CAS, excludes host/plugin overhead','original recall reloads raw archive; both hardened cold and warm recall verify relevant durable data, warm reuses the in-process ranker only','retrieval top-k curated small benchmark, not general semantic recall measurement','four-epoch workload uses each implementation’s own preceding summary and identical new rows; hardened verifies all reachable archives each epoch']}
  writeFileSync(new URL('./results.json',import.meta.url),JSON.stringify(out,null,2)+'\n')
  console.log(JSON.stringify({accuracy,fidelity},null,2))
 }finally{await rm(tmp,{recursive:true,force:true})}

@@ -23,8 +23,10 @@ idle-compaction event that reaches Blackhole's `session.compact` hook. The
 plugin's cache-expiry timer is **advisory only**; it logs a reminder when
 compaction would be useful. No `/loop` or prompt submission is needed.
 Idle cache metadata and lifecycle hooks require Claude Code 2.1.333+; the
-validated version is 2.1.358. On builds without cache metadata the reminder
-does not schedule.
+validated version is 2.1.358. Archive publication requires a host that supports
+file versions and conditional writes (verified against the 2.1.358 mod API).
+An unsupported host refuses compaction rather than using unsafe unconditional
+writes. On builds without cache metadata the reminder does not schedule.
 
 ## Quick start (macOS / Linux)
 
@@ -119,12 +121,21 @@ instructions as an LLM would.
 
 ## Architecture and changes
 
-- **Evidence-backed state:** exact command and argument matching for retry
-  resolution; prior failures are retained until the same operation succeeds.
-  Separately exposed tool-result rows are reconciled and deduplicated by tool-use
-  ID across epochs. Substantive goals, recent proposals and current context survive
-  short acknowledgements and repeated compaction. User
-  reports are not automatically cleared by unrelated successes.
+- **Evidence-backed state:** exact semantic arguments and source-observed
+  execution context are required to resolve a retry. An explicit absolute cwd,
+  simple guarded absolute Bash cd, or known absolute file target can ground
+  identity; a session's current cwd is not treated as a historical command's cwd.
+  Unknown context keeps failures pending rather than guessing. Assistant
+  successes omit isError; authoritative separate result rows have boolean status
+  and can correct earlier inline projections across epochs in call chronology.
+  Current state identifies call and result rows separately; generated handoffs
+  are clipped on Unicode code-point boundaries. Previously sealed v1 archives
+  remain readable, but legacy outcome state without call/result provenance
+  remains conservative and is not automatically replayed; examine the preserved
+  raw evidence or start a fresh session if it contains stale classifications.
+  Substantive goals, recent proposals and current context survive short
+  acknowledgements and repeated compaction. User reports are not automatically
+  cleared by unrelated successes.
 - **Constraints and decisions:** broad deterministic imperative/negation
   patterns including upstream multilingual preferences, explicit source references,
   chronological reaffirmations, case-sensitive identifiers, and conflicting statements.
@@ -138,10 +149,18 @@ instructions as an LLM would.
   structured tool inputs/results supplied by the host) are stored without the
   upstream 32K-character truncation. Packs are chunked below the mod FS read
   limit at Unicode-safe boundaries and checked with SHA-256. A manifest is written after all blobs are verified, then a checksum seal is
-  published and checked. Identical retries recover interrupted unsealed publication
-  without rewriting valid sealed archives. Partial/uninstalled epochs are not in the
+  published and checked. Every epoch write uses the host's conditional file-version
+  API, including the last seal write. Identical competing publishers verify and
+  reuse the winning manifest, without replacing its timestamps or reason; partial
+  writes can only be recovered at the observed file version. This coordinates
+  Blackhole writers in sessions sharing the host configuration directory, not
+  arbitrary external file editors or unconditional writers. Missing versions or
+  conditional-write support cause a fail-closed veto. Identical retries recover
+  interrupted unsealed publication without rewriting valid sealed archives. Partial/uninstalled epochs are not in the
   authoritative chain. Before new compaction, all reachable prior blobs are verified;
-  this is deliberately more expensive for long-lived sessions. IDs use parent epoch, ordinal and content, with 96-bit truncated
+  this is deliberately more expensive for long-lived sessions. Row IDs use parent
+  epoch, ordinal and content; new epoch IDs include the serialized index together
+  with rows, state and handoff. Existing sealed epochs remain readable. IDs use 96-bit truncated
   SHA-256; archive blob checksums use complete SHA-256. This preserves repeated
   identical turns across epochs. Files are plaintext, and hashes are integrity
   checks rather than cryptographic authentication. Data exposed by Claude Code
@@ -155,13 +174,21 @@ instructions as an LLM would.
   character-trigram vectors, and an explicit small engineering synonym/concept
   dictionary. Hybrid top-k ranking uses BM25, concept overlap and vector
   similarity. This is *not* a pretrained semantic embedding model and
-  out-of-domain paraphrases may fail. Indexes and recently fetched packs
-  are cached in process; direct #N access avoids index loading.
+  out-of-domain paraphrases may fail. The merged ranker may be cached in process,
+  but its durable indexes are re-read
+  and checksum-verified on every ranked query; each returned evidence pack is
+  freshly verified for that query. Direct #N access avoids unrelated index
+  loading. If a fallback main-session or subagent read reaches the host's
+  4,096-row cap, recall and transcript-based commands fail closed rather than
+  assigning wrong row IDs; the complete main-session by-ID read can exceed that
+  cap.
   Restricted regex and file matching can still scan full archive data.
 - **Idle reminder:** advertised cache expiry determines the deadline (5m or
   1h); cache measurement changes can rearm it earlier or later. Busy/waiting
   states, new turns, Stop, session switches and session endings cancel pending
-  attempts; stale async callbacks are ignored. Small conversations are skipped;
+  attempts; stale async callbacks are ignored. The timer checks cache warmth and
+  expiry again after its asynchronous archive inspection and never advises
+  after expiry or when metadata is missing. Small conversations are skipped;
   at most one advisory attempt per idle stretch. It does not call
   `$.session.compact`, submit a prompt, or invoke a model. Native host
   compaction callbacks are intercepted when delivered to Blackhole, but
@@ -207,7 +234,10 @@ make authenticated model requests. The CI-like type check can also use the
 and the tsconfig documented in that file, when the generated folder is absent.
 
 No dependencies to install. Benchmark source, frozen upstream pure modules,
-fixtures and results are under benchmarks/. The upstream copy differs only by
+fixtures and results are under benchmarks/. Coding fixtures include the real
+assistant success field shape (omitted isError) and paired user tool-result
+rows with boolean status; exposed duplicates are archived, but the token
+estimator counts paired text only once. The upstream copy differs only by
 explicit .ts import extensions so Node 24 can execute it. Benchmarking uses
 OM-off for upstream and no-model mode for this fork. Three iterations per
 workload; reports medians including actual local filesystem writes,

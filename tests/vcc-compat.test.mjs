@@ -6,7 +6,7 @@ import { buildIndex, HybridIndex } from '../hooks/hybrid.ts'
 const cwd='/work/app'
 const u=text=>({role:'user',text,toolUses:[]})
 const a=(text,toolUses=[])=>({role:'assistant',text,toolUses})
-const t=(tool_use_id,tool,input,text,isError=false)=>({tool_use_id,tool,input,text,isError})
+const t=(tool_use_id,tool,input,text,isError=false)=>({tool_use_id,tool,input,text,...(isError?{isError:true}:{})})
 test('upstream Japanese substantive request and constraint still parse',()=>{
   const entries=toEntries([u('ログイン画面のバリデーションを修正して'),u('今後は必ず pnpm を使ってください')])
   assert.match(extractGoals(entries)[0],/ログイン画面/)

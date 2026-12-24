@@ -22,6 +22,8 @@ const workload = (suffix = ''): SessionMessage[] => [
 function world(on: On, initial: SessionMessage[], failWrite = false) {
   const clock = mock.clock(on, { now: 1_000_000 })
   const w = { files: new Map<string, string>(), messages: initial, modelCalls: 0, coreCalls: 0, clock, logs: [] as string[] }
+  const versions = new Map<string, number>()
+  let versionId = 0
   mock.env(on, { HOME: '/home/u' })
   on('fs.read', (_$, e) => {
     const text = w.files.get(e.path)
@@ -29,10 +31,19 @@ function world(on: On, initial: SessionMessage[], failWrite = false) {
   })
   on('fs.write', (_$, e) => {
     if (failWrite) return { deny: 'disk full' }
+    const old = versions.get(e.path) ?? 0
+    if(e.ifVersion!==undefined && e.ifVersion!==old)
+      return { value: {isSet:false,version:old} }
     w.files.set(e.path, e.text)
-    return { value: undefined }
+    const version = ++versionId
+    versions.set(e.path, version)
+    return { value: e.ifVersion===undefined?undefined:{isSet:true,version} }
   })
   on('fs.exists', (_$, e) => ({ value: w.files.has(e.path) }))
+  on('fs.stat', (_$, e) => {
+    const text = w.files.get(e.path)
+    return text===undefined?{deny:'ENOENT '+e.path}:{value:{kind:'file' as const,size:text.length,mtimeMs:1,isLink:false,version:versions.get(e.path)}}
+  })
   on('session.id', () => ({ value: 'sess1' }))
   on('session.cwd', () => ({ value: CWD }))
   on('session.messages', () => ({ value: w.messages }))
@@ -141,4 +152,41 @@ describe('Blackhole host integration', () => {
     expect(w.files.size).toBe(0)
   })
 
+  test('host-shaped paired reads and separate successful results retain authoritative evidence', { options: { ...options, summaryTokens: 2400 } }, async ($, on) => {
+    const log = 'ERROR: historical application error\n' + 'log detail '.repeat(5000)
+    const rows: SessionMessage[] = [
+      { role: 'user', text: 'Read the application log and run the authentication tests.', toolUses: [] },
+      { role: 'assistant', text: '', toolUses: [use('log-read', 'Read', { file_path: CWD + '/error.log' }, log)] },
+      { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'log-read', text: log, isError: false }] },
+      { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'verify', tool: 'Bash', input: { command: 'cd /work/app && pnpm test auth' } }] },
+      { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'verify', text: 'PASS all 102 tests', isError: false }] },
+    ]
+    const w = world(on, rows)
+    const r = await $.session.compact({ trigger: 'manual', messages: rows })
+    const summary = r.messages?.[0]?.text ?? ''
+    expect(MARKER.test(summary)).toBe(true)
+    expect(summary.includes('[Unresolved errors and reports]')).toBe(false)
+    expect(summary).toContain('PASS all 102 tests')
+    expect(w.coreCalls).toBe(0)
+    expect(w.modelCalls).toBe(0)
+  })
+
+  test('emoji-heavy installed handoff remains valid after UTF-8 and subsequent compaction', { options }, async ($, on) => {
+    const rows: SessionMessage[] = [
+      { role: 'user', text: 'Never modify x' + '😀'.repeat(2000), toolUses: [] },
+      { role: 'assistant', text: 'Long output ' + 'padding '.repeat(5000), toolUses: [] },
+    ]
+    const w = world(on, rows)
+    const first = await $.session.compact({ trigger: 'manual', messages: rows })
+    const summary = first.messages?.[0]?.text ?? ''
+    expect(MARKER.test(summary)).toBe(true)
+    const utf8 = new TextDecoder().decode(new TextEncoder().encode(summary))
+    expect(utf8).toBe(summary)
+    const secondRows: SessionMessage[] = [{ role: 'user', text: utf8, toolUses: [] }, ...workload('-later')]
+    w.messages = secondRows
+    const second = await $.session.compact({ trigger: 'manual', messages: secondRows })
+    expect(MARKER.test(second.messages?.[0]?.text ?? '')).toBe(true)
+    expect(w.coreCalls).toBe(0)
+    expect(w.modelCalls).toBe(0)
+  })
 })

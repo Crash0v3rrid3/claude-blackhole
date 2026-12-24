@@ -6,7 +6,14 @@ import type { SessionMessage } from 'claude-code'
 
 export type Row = { index: number; id: string; message: SessionMessage }
 export type BlobRef = { parts: number; chars: number; checksum: string }
-export type Io = { read(path:string):Promise<string>; write(path:string,text:string):Promise<void>; exists(path:string):Promise<boolean> }
+export type Io = {
+  read(path:string):Promise<string>; write(path:string,text:string):Promise<void>; exists(path:string):Promise<boolean>
+  // A version is an opaque positive safe integer, or 0 when absent. Archive
+  // publication requires the host's cross-session conditional write, not a
+  // check followed by an ordinary write.
+  version(path:string):Promise<number>
+  writeIfVersion(path:string,text:string,version:number):Promise<boolean>
+}
 export type Pack = { start:number; count:number; blob:BlobRef }
 export type Epoch = { version:1; id:string; parent:string|null; start:number; count:number; packs:Pack[]; index:BlobRef; state:BlobRef; before:number; after:number; createdAt:number; reason:string; summaryHash:string }
 export const MARKER = /^\[blackhole hardened v1: ([a-f0-9]{24})\]\n/
@@ -35,7 +42,7 @@ export function rowsFor(messages:readonly SessionMessage[], parent:string|null, 
     return {index:start+i,id:digest((parent??'root')+':'+i+':'+JSON.stringify(stable)),message}
   })
 }
-const PART_CHARS=160_000, PACK_CHARS=300_000
+const PART_CHARS=160_000, PACK_CHARS=300_000, WRITE_RETRIES=8
 function split(s:string, max=PART_CHARS):string[] {
   const out:string[]=[]
   for(let i=0;i<s.length;){
@@ -54,9 +61,44 @@ const base=(id:string)=>{if(!isEpochId(id))throw Error('invalid epoch id');retur
 export class Archive {
   readonly io:Io
   constructor(io:Io){this.io=io}
-  async writeBlob(path:string, value:unknown):Promise<BlobRef>{
+  private async version(path:string):Promise<number>{
+    const v=await this.io.version(path)
+    if(!Number.isSafeInteger(v)||v<0)throw Error('archive conditional-write version unavailable: '+path)
+    return v
+  }
+  private async set(path:string,text:string,version:number):Promise<boolean>{
+    const set=await this.io.writeIfVersion(path,text,version)
+    if(typeof set!=='boolean')throw Error('archive conditional-write result unavailable: '+path)
+    return set
+  }
+  private async ensurePart(path:string,text:string,sealPath?:string):Promise<void>{
+    for(let attempt=0;attempt<WRITE_RETRIES;attempt++){
+      // Stat BEFORE read: a failed writer may expose a partial file. Any
+      // successful competing conditional write changes the observed version,
+      // so a stale repair cannot replace its complete file.
+      const version=await this.version(path)
+      if(version>0){
+        const old=await this.io.read(path)
+        if(old===text)return
+        if(old.length>=text.length||!text.startsWith(old))throw Error('archive checksum mismatch: '+path)
+      }
+      // Missing or truncated data can only be repaired before sealing. A
+      // writer sealing concurrently must first finish that very part; the
+      // stale conditional write below will then miss rather than overwrite it.
+      if(sealPath&&await this.io.exists(sealPath)){
+        if(await this.version(path)!==version)continue
+        throw Error('sealed archive blob unavailable: '+path)
+      }
+      if(await this.set(path,text,version)){
+        if(await this.io.read(path)!==text)throw Error('archive write verification failed: '+path)
+        return
+      }
+    }
+    throw Error('archive write contention: '+path)
+  }
+  private async writeBlob(path:string, value:unknown,sealPath:string):Promise<BlobRef>{
     const data=json(value), parts=split(data), ref={parts:parts.length,chars:data.length,checksum:sha256(data)}
-    for(let i=0;i<parts.length;i++)await this.io.write(path+'.'+i,parts[i]!)
+    for(let i=0;i<parts.length;i++)await this.ensurePart(path+'.'+i,parts[i]!,sealPath)
     // Verify bytes before a manifest can reference this data.
     await this.readBlob(path,ref)
     return ref
@@ -129,61 +171,62 @@ export class Archive {
   }
   async commit<T,S>(args:{parent:string|null;rows:Row[];index:T;state:S;summary:string;before:number;after:number;createdAt:number;reason:string}):Promise<Epoch>{
     const {parent,rows,index,state,summary,before,after,createdAt,reason}=args
-    // Include the handoff template, so equal estimated token counts with
-    // different wording/instructions cannot reuse an incompatible epoch.
-    const id=digest(json([parent,rows,state,summary,before,after]))
+    // All same-ID writers must agree on the blob bytes (including the
+    // index) as well as the handoff template. Otherwise a partial-prefix
+    // repair could mistake another algorithm's complete data for its own
+    // interrupted output. The stored v1 manifest/read format is unchanged.
+    const id=digest(json([parent,rows,state,summary,before,after,sha256(json(index))]))
     const path=base(id), start=rows[0]?.index??0
     if(!rows.length||parent===id)throw Error('invalid archive commit')
     const summaryHash=hashSummary(installSummary(summary,id))
     const manifestPath=path+'/manifest.json', sealPath=path+'/manifest.sha256'
-    const sealed=await this.io.exists(sealPath)
-    if(sealed&&!await this.io.exists(manifestPath))throw Error('sealed archive manifest missing')
-    if(await this.io.exists(manifestPath)){
-      const raw=await this.io.read(manifestPath)
-      let old:Epoch|undefined, sealComplete=false
-      if(sealed){
-        const seal=await this.io.read(sealPath), expected=sha256(raw)
-        sealComplete=seal===expected
-        // The seal is the last write. A truncated prefix of the expected seal
-        // is retryable only with the complete matching manifest and live data.
-        // Never rewrite manifest or blob data in the presence of any seal.
-        if(!sealComplete&&(seal.length>=expected.length||!expected.startsWith(seal)))throw Error('archive manifest checksum mismatch: '+id)
-        old=this.parseManifest(id,raw)
-      }else{
-        // No seal was installed, so this manifest could never have authorized
-        // removal of a live row. A partial manifest from an interrupted write
-        // can be rebuilt from the still-live input. I/O errors are not ignored.
-        try{old=this.parseManifest(id,raw)}catch{/* incomplete unsealed epoch */}
-      }
-      if(old){
-        if(old.parent!==parent||old.start!==start||old.count!==rows.length||old.before!==before||old.after!==after||old.summaryHash!==summaryHash)throw Error('archive id collision')
-        let offset=0
-        for(let i=0;i<old.packs.length;i++){
-          const batch=await this.pack(old,i)
-          if(json(batch)!==json(rows.slice(offset,offset+batch.length)))throw Error('archive id collision')
-          offset+=batch.length
+    for(let attempt=0;attempt<WRITE_RETRIES;attempt++){
+      // This version must precede the read and all later writes. A losing
+      // writer reads/verifies the winning manifest after a CAS miss; its
+      // createdAt/reason can never replace the winner's metadata.
+      const version=await this.version(manifestPath)
+      if(version>0){
+        const raw=await this.io.read(manifestPath)
+        let old:Epoch|undefined
+        try{old=this.parseManifest(id,raw)}catch{/* partial or corrupt manifest */}
+        if(old){
+          if(old.parent!==parent||old.start!==start||old.count!==rows.length||old.before!==before||old.after!==after||old.summaryHash!==summaryHash)throw Error('archive id collision')
+          let offset=0
+          for(let i=0;i<old.packs.length;i++){
+            const batch=await this.pack(old,i)
+            if(json(batch)!==json(rows.slice(offset,offset+batch.length)))throw Error('archive id collision')
+            offset+=batch.length
+          }
+          if(json(await this.state(old))!==json(state)||json(await this.index(old))!==json(index))throw Error('archive id collision')
+          // A valid manifest is never rewritten. Seal attempts use only the
+          // exact winning bytes, and the seal itself is conditional too.
+          await this.ensurePart(sealPath,sha256(raw))
+          if(json(await this.manifest(id))!==json(old))throw Error('manifest verification failed')
+          return old
         }
-        if(json(await this.state(old))!==json(state)||json(await this.index(old))!==json(index))throw Error('archive id collision')
-        if(!sealComplete){await this.io.write(sealPath,sha256(raw));await this.manifest(id)}
-        return old
       }
+      if(await this.io.exists(sealPath)){
+        if(await this.version(manifestPath)!==version)continue
+        throw Error('sealed archive manifest unavailable: '+id)
+      }
+      const packs:Pack[]=[]
+      let batch:Row[]=[], length=2
+      const flush=async()=>{if(!batch.length)return;const blob=await this.writeBlob(path+'/pack-'+packs.length,batch,sealPath);packs.push({start:batch[0]!.index,count:batch.length,blob});batch=[];length=2}
+      for(const row of rows){const n=json(row).length+1;if(batch.length&&length+n>PACK_CHARS)await flush();batch.push(row);length+=n}
+      await flush()
+      const indexRef=await this.writeBlob(path+'/index',index,sealPath), stateRef=await this.writeBlob(path+'/state',state,sealPath)
+      const m:Epoch={version:1,id,parent,start,count:rows.length,packs,index:indexRef,state:stateRef,before,after,createdAt,reason,summaryHash}
+      const raw=json(m)
+      this.parseManifest(id,raw)
+      // Recover only an absent or malformed unsealed manifest at its
+      // observed version; never overwrite a complete concurrent manifest.
+      if(!await this.set(manifestPath,raw,version))continue
+      if(await this.io.read(manifestPath)!==raw)throw Error('manifest verification failed')
+      await this.ensurePart(sealPath,sha256(raw))
+      if(json(await this.manifest(id))!==raw)throw Error('manifest verification failed')
+      return m
     }
-    const packs:Pack[]=[]
-    let batch:Row[]=[], length=2
-    const flush=async()=>{if(!batch.length)return;const blob=await this.writeBlob(path+'/pack-'+packs.length,batch);packs.push({start:batch[0]!.index,count:batch.length,blob});batch=[];length=2}
-    for(const row of rows){const n=json(row).length+1;if(batch.length&&length+n>PACK_CHARS)await flush();batch.push(row);length+=n}
-    await flush()
-    const indexRef=await this.writeBlob(path+'/index',index), stateRef=await this.writeBlob(path+'/state',state)
-    const m:Epoch={version:1,id,parent,start,count:rows.length,packs,index:indexRef,state:stateRef,before,after,createdAt,reason,summaryHash}
-    const raw=json(m)
-    // Verify manifest bytes before publishing the seal. Neither an incomplete
-    // manifest nor an unsealed complete manifest can become active history.
-    await this.io.write(manifestPath,raw)
-    if(await this.io.read(manifestPath)!==raw)throw Error('manifest verification failed')
-    this.parseManifest(id,raw)
-    await this.io.write(sealPath,sha256(raw))
-    if(json(await this.manifest(id))!==raw)throw Error('manifest verification failed')
-    return m
+    throw Error('archive manifest write contention: '+id)
   }
 }
 export function tokenEstimate(rows:readonly Row[]):number {

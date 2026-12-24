@@ -23,7 +23,7 @@
     },
     "idleMinTokens": {
       "type": "number",
-      "title": "Minimum new conversation tokens for idle compaction",
+      "title": "Minimum new conversation tokens for cache-expiry reminder",
       "default": 40000,
       "description": "Minimum estimated new conversation tokens required for the cache-expiry reminder."
     },

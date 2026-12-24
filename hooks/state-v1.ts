@@ -1,18 +1,21 @@
 // Evidence-backed deterministic state. All state items retain archive row
 // references; no model decides that an error is resolved or a constraint stale.
-import { estimateTokens, clip, stripWrappers, sanitize } from './text.ts'
-import { toEntries, extractFiles, extractCommits, buildCurrentState, filterNoise, goalLines, isScopeChange, looksLikeTask, matchesPreference, isThin, isReadOnly, type Entry } from './vcc.ts'
+import { estimateTokens, clip, clipTokens, stripWrappers, sanitize } from './text.ts'
+import { toEntries, extractFiles, extractCommits, buildCurrentState, filterNoise, goalLines, isScopeChange, looksLikeTask, matchesPreference, isThin, isReadOnly, type Entry, type EntryTool } from './vcc.ts'
 import { digest, type Row } from './archive-v1.ts'
-export type Fact={index:number;role:string;text:string}
-export type Pending={key:string;index:number;tool:string;operation:string;text:string}
+export type Fact={index:number;role:string;text:string;managed?:true}
+export type Pending={key:string;index:number;tool:string;operation:string;text:string;managed?:true;callIndex?:number;contextKnown?:boolean}
+type Status='failed'|'succeeded'|'unknown'|'ignored'
+type CallRecord={id:string;tool:string;input:Record<string,unknown>;index?:number;key?:string;operation?:string;contextKnown?:boolean;dataTool?:boolean;displayCwd?:string}
+type Answer={id:string;index:number;status:Status;source?:'inline'|'result';call?:CallRecord;text?:string;files?:string[];commits?:string[]}
 export type State={
   version:1;goal?:Fact;latest?:Fact;constraints:Fact[];decisions:Fact[];
-  pending:Pending[];resolved:{error:number;success:number;operation:string}[];
+  pending:Pending[];resolved:{error:number;success:number;operation:string;managed?:true;errorCall?:number;successCall?:number}[];
   files:Fact[];commits:Fact[];
-  inflight?:{id:string;tool:string;input:Record<string,unknown>}[];
+  inflight?:CallRecord[];
   // Optional for backwards compatibility with existing v1 epochs. Completion
   // provenance spans epochs: retransmitted tool results are not new attempts.
-  answered?:{id:string;index:number;status:'failed'|'succeeded'|'unknown'|'ignored'}[];
+  answered?:Answer[];
   scopeChanges?:Fact[];
   context?:Entry[];
 }
@@ -61,34 +64,48 @@ function stable(v:unknown):unknown {
   if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>[k,stable(x)]))
   return v
 }
-function operation(tool:string,input:Record<string,unknown>){
-  const command=typeof input.command==='string'?input.command.trim():undefined
-  // Full command, arguments and relevant execution parameters; do NOT collapse
-  // tests, paths, flags or compound shell sequences to program/subcommand.
-  const meaningful=Object.fromEntries(Object.entries(input).filter(([k])=>k!=='description'))
-  if(command!==undefined)meaningful.command=command
+const ABSOLUTE_FILE_TOOLS=new Set(['Read','Write','Edit','MultiEdit','NotebookRead','NotebookEdit'])
+const absolute=(value:unknown):value is string=>typeof value==='string'&&(value.startsWith('/')||/^[a-z]:[\\/]/i.test(value))
+function operation(id:string,tool:string,input:Record<string,unknown>){
+  // The current session cwd says nothing about a historical call's cwd.
+  // Only source-observed context permits automatic retry reconciliation.
+  const command=typeof input.command==='string'?input.command:undefined
+  const explicitCwd=absolute(input.cwd)?input.cwd:undefined
+  let context:string|undefined=explicitCwd?'cwd:'+explicitCwd:undefined
+  if(!context&&tool==='Bash'&&command){
+    // A single guarded command after an absolute cd. Do not treat an arbitrary
+    // compound command (especially ; / ||) as wholly anchored by its first cd.
+    const anchor=command.match(/^\s*cd\s+(?:"(\/[^"\\$`]+)"|'(\/[^']+)'|(\/[^\s;|&$`"']+))\s*&&\s*([^\r\n;&|`]+)$/)
+    if(anchor&&!anchor[4]!.includes('$(')&&(!anchor[3]||!/[?*\[\]{}~\\<>!()]/.test(anchor[3])))context='cd:'+(anchor[1]??anchor[2]??anchor[3])
+  }
+  const path=input.file_path??input.notebook_path??input.path
+  if(!context&&ABSOLUTE_FILE_TOOLS.has(tool)&&absolute(path))context='path:'+path
+  // Bash's description is documentation, but a generic tool's description may
+  // be all or part of its actual input. Keep all potentially semantic fields.
+  const meaningful=tool==='Bash'?Object.fromEntries(Object.entries(input).filter(([k])=>k!=='description')):input
   const serialized=JSON.stringify(stable(meaningful))
-  return {key:digest(tool+'\n'+serialized),text:command??serialized}
+  return {
+    key:digest(JSON.stringify([tool,serialized,context??null,context?null:id])),
+    text:command??serialized,contextKnown:context!==undefined,
+  }
 }
 type Outcome={isError?:boolean;text?:string}
-type Status=NonNullable<State['answered']>[number]['status']
 const DECLINED=/\buser (?:declined|rejected|does not want|doesn't want)|(?:rejected|denied) by the user/i
 const EXIT_FAIL=/^\s*Exit code [1-9]\d*\b/im
 const EXIT_OK=/^\s*Exit code 0\b/im
 const FAILURE=/^\s*(?:[✘✖×]\s*)?(?:FAIL(?:ED|URE)?\b|ERROR\b|fatal:|traceback \(most recent call last\))/i
 const ZERO_COUNTS=/^(?:(?:FAIL(?:ED|URE)?|ERROR)\s*:\s*)?(?:(?:0|no|zero)\s+(?:fail(?:ed|ures?)|errors?|warnings?)|\d+\s+passed)(?:(?:[,;\s]+)(?:(?:0|no|zero)\s+(?:fail(?:ed|ures?)|errors?|warnings?)|\d+\s+passed))*[.!]?$/i
 const NONZERO_FAILURE=/\b[1-9]\d*\s+(?:failed|failures?|errors?)\b/i
-const PROGRESS=/^\s*(?:(?:command|task|job) (?:is )?(?:still )?running in background|background (?:task|job) (?:started|running))\b/im
+const PROGRESS=/^\s*(?:(?:command|task|job) (?:is )?(?:still )?running in background|background (?:task|job) (?:started|running)|running tests?\s*[.…]*)\b/im
 const PASS=/^\s*(?:PASS\b|PASSED\b|all tests passed\b|\d+\s+passed\b|SUCCESS(?:FUL)?\b|OK\b)/im
-function classify(result:Outcome,tool?:string,input:Record<string,unknown>={}):Status{
+function classify(result:Outcome,dataTool=false):Status{
   const text=result.text??''
+  if(result.isError===false&&dataTool)return 'succeeded'
   if(DECLINED.test(text))return 'ignored'
   // Explicit host metadata is authoritative for tools returning data, such as
   // Read: a log containing an error is not a failed read. Commands may also
   // expose independent exit status and test-runner results.
   if(result.isError===true)return 'failed'
-  const dataTool=tool!==undefined&&(tool!=='Bash'||(typeof input.command==='string'&&isReadOnly(input.command)))
-  if(result.isError===false&&dataTool)return 'succeeded'
   if(EXIT_FAIL.test(text))return 'failed'
   const hasFailure=NONZERO_FAILURE.test(text)||text.split('\n').some(l=>FAILURE.test(l)&&!ZERO_COUNTS.test(l.trim()))
   if(hasFailure)return 'failed'
@@ -103,6 +120,21 @@ function classify(result:Outcome,tool?:string,input:Record<string,unknown>={}):S
 }
 function resultText(t:{text?:string;result?:unknown}):string|undefined{
   return t.text??(t.result===undefined?undefined:JSON.stringify(t.result))
+}
+function makeCall(id:string,tool:string,input:Record<string,unknown>,index?:number,cwd?:string):CallRecord{
+  const op=operation(id,tool,input)
+  // Keep identity from the full exact input; only store the bounded fields
+  // needed for deterministic file, commit and handoff rendering.
+  const selected=['command','description','file_path','notebook_path','path','pattern','query','url','prompt','skill','cwd']
+  return {id,tool,index,key:op.key,operation:compactText(op.text,2000),contextKnown:op.contextKnown,displayCwd:cwd,
+    dataTool:tool!=='Bash'||(typeof input.command==='string'&&isReadOnly(input.command)),
+    input:Object.fromEntries(Object.entries(input).filter(([k])=>selected.includes(k)).map(([k,v])=>[k,typeof v==='string'?compactText(v,32000):v]))}
+}
+function toolEntry(call:CallRecord,answer?:Answer):Entry{
+  const tool:EntryTool={name:call.tool,input:call.input,text:answer?.text??'',isError:answer?.status==='failed',id:call.id,callIndex:call.index,status:answer?.status,
+    resultIndex:answer?.source==='result'?answer.index:undefined}
+  const index=answer?.index??call.index
+  return {id:call.id,key:'a:'+call.id,role:'assistant',text:'',tools:[tool],index}
 }
 function keepContext(entries:Entry[]):Entry[]{
   const clean=filterNoise(entries)
@@ -137,23 +169,29 @@ export function updateState(prior:State, rows:readonly Row[],cwd?:string):State{
   const s:State=JSON.parse(JSON.stringify(prior))
   if(s.goal&&!goalFor(s.goal.text))delete s.goal
   if(s.latest&&!goalFor(s.latest.text))s.latest=s.goal
-  const byOperation=new Map(s.pending.map(p=>[p.key,p]))
+  // Managed outcomes are re-derived in call order. A later authoritative
+  // result may correct an inline projection without replaying archive packs or
+  // reopening an error that a genuinely newer successful call already resolved.
+  const byOperation=new Map(s.pending.filter(p=>!p.managed).map(p=>[p.key,p]))
+  s.resolved=s.resolved.filter(p=>!p.managed)
+  s.files=s.files.filter(f=>!f.managed);s.commits=s.commits.filter(f=>!f.managed)
   const inflight=new Map((s.inflight??[]).map(t=>[t.id,t]))
   const answered=new Map((s.answered??[]).map(t=>[t.id,t]))
-  const context:Entry[]=[]
-  const outcome=(tool:string,input:Record<string,unknown>,result:Outcome,index:number):Status=>{
-    const op=operation(tool,input)
-    const status=classify(result,tool,input)
-    if(status==='failed'){
-      byOperation.set(op.key,{key:op.key,index,tool,operation:compactText(op.text,2000),text:compactText(result.text??'Tool failed',2000)})
-    }else if(status==='succeeded'&&byOperation.has(op.key)){
-      const old=byOperation.get(op.key)!
-      s.resolved.push({error:old.index,success:index,operation:old.operation});byOperation.delete(op.key)
-    }
-    return status
+  const context:Entry[]=[...(s.context??[])]
+  const emit=(call:CallRecord,answer?:Answer)=>{
+    // The result event replaces the earlier in-flight/inline tool row. Keep
+    // any assistant prose and carry both original call and result references.
+    for(const e of context)e.tools=e.tools.filter(t=>t.id!==call.id)
+    if(answer?.status!=='ignored')context.push(toolEntry(call,answer))
   }
-  const record=(id:string,index:number,status:Status)=>{
-    answered.set(id,{id,index,status});inflight.delete(id)
+  const record=(call:CallRecord,result:Outcome,index:number,source:'inline'|'result')=>{
+    const status=classify(result,call.dataTool)
+    const answer:Answer={id:call.id,index,status,source,call,text:compactText(result.text??'',2000)}
+    if(status==='succeeded'){
+      const entry=toolEntry(call,{...answer,text:compactText(result.text??'',32000)})
+      answer.files=extractFiles([entry],call.displayCwd);answer.commits=extractCommits([entry])
+    }
+    answered.set(call.id,answer);inflight.delete(call.id);emit(call,answer)
   }
   for(const row of rows){
     const m=row.message, clean=stripWrappers(sanitize(m.text??''))
@@ -182,57 +220,60 @@ export function updateState(prior:State, rows:readonly Row[],cwd?:string):State{
         byOperation.set(key,{key,index:row.index,tool:'user report',operation:'Needs explicit verification',text:compactText(line)})
       }
     }
-    const freshUses=m.toolUses.filter(t=>!answered.has(t.tool_use_id))
-    for(const t of freshUses){
+    // Text and tool events have distinct roles; user tool_result rows with
+    // no prose are not user requests. A projected inline completion can be
+    // superseded by the actual result row, even after an epoch boundary.
+    context.push(...toEntries([{...m,toolUses:[]}]).map(e=>({...e,index:row.index})))
+    for(const t of m.toolUses){
       const id=t.tool_use_id
       if(answered.has(id))continue
-      // Skip self-recall; its results merely quote archived evidence.
-      if(t.tool.includes('__recall')||t.tool==='blackhole-recall'){record(id,row.index,'ignored');continue}
-      if(t.text!==undefined||t.result!==undefined||t.isError===true){
-        const status=outcome(t.tool,t.input??{},{isError:t.isError,text:resultText(t)},row.index)
-        // A later authoritative result can still complete an ambiguous call.
-        if(status==='unknown')inflight.set(id,{id,tool:t.tool,input:t.input??{}})
-        else record(id,row.index,status)
-      }else inflight.set(id,{id,tool:t.tool,input:t.input??{}})
-    }
-    // Some host versions expose outcomes only as separate user tool-result rows.
-    // Reconcile by tool-use ID and preserve completed IDs across epochs.
-    for(const t of m.toolResults??[]){
-      if(answered.has(t.tool_use_id))continue
-      const call=inflight.get(t.tool_use_id)
-      if(call){
-        const status=outcome(call.tool,call.input,{isError:t.isError,text:resultText(t)},row.index)
-        if(status!=='unknown')record(t.tool_use_id,row.index,status)
-      }else{
-        const status=classify({isError:t.isError,text:resultText(t)})
-        if(status==='failed'){
-          const key=digest('unmatched-tool-result:'+t.tool_use_id)
-          byOperation.set(key,{key,index:row.index,tool:'unmatched tool result',operation:t.tool_use_id,text:compactText(resultText(t)??'Tool failed',2000)})
-        }
-        if(status!=='unknown')record(t.tool_use_id,row.index,status)
+      if(t.tool.includes('__recall')||t.tool==='blackhole-recall'){
+        answered.set(id,{id,index:row.index,status:'ignored',source:'result'});inflight.delete(id);continue
       }
+      const call=inflight.get(id)??makeCall(id,t.tool,t.input??{},row.index,cwd)
+      // Legacy v1 in-flight rows have no known call position.
+      const known=call.key?call:makeCall(id,call.tool,call.input,call.index)
+      if(t.text!==undefined||t.result!==undefined||t.isError===true){
+        // ToolUseSummary.isError is true or absent, not a boolean. Once text
+        // or result is present absence indicates the host paired a success.
+        record(known,{isError:t.isError===true,text:resultText(t)},row.index,'inline')
+      }else{inflight.set(id,known);emit(known)}
     }
-    // Extract facts per source row, ignoring retransmitted completed calls.
-    // toEntries retains the coding-specific upstream file/commit parser.
-    for(const e of toEntries([{...m,toolUses:freshUses}]).map(e=>({...e,index:row.index}))){
-      for(const line of extractFiles([e],cwd))addFact(s.files,{index:row.index,role:e.role,text:line})
-      for(const line of extractCommits([e]))addFact(s.commits,{index:row.index,role:e.role,text:line})
-      context.push(e)
+    for(const t of m.toolResults??[]){
+      const previous=answered.get(t.tool_use_id)
+      // Only a real separate result is final. Legacy answers without
+      // reconstruction metadata cannot safely be revised.
+      if(previous&&previous.source!=='inline')continue
+      const call=previous?.call??inflight.get(t.tool_use_id)
+      const known=call?(call.key?call:makeCall(call.id,call.tool,call.input,call.index)):makeCall(t.tool_use_id,'unmatched tool result',{},undefined)
+      if(!call){known.key=digest('unmatched-tool-result:'+t.tool_use_id);known.operation=t.tool_use_id}
+      record(known,{isError:t.isError,text:resultText(t)},row.index,'result')
     }
   }
-  s.context=keepContext([...(s.context??[]),...context])
+  // Stable sort preserves same-row tool ordering. A delayed result's archive
+  // position is evidence, not the temporal order in which its call was made.
+  const completed=[...answered.values()].filter(t=>t.call?.key).sort((a,b)=>(a.call!.index??a.index)-(b.call!.index??b.index))
+  for(const answer of completed){
+    const call=answer.call!, key=call.key!, op=call.operation??call.id
+    if(answer.status==='failed'){
+      byOperation.set(key,{key,index:answer.index,tool:call.tool,operation:op,text:answer.text||'Tool failed',managed:true,callIndex:call.index,contextKnown:call.contextKnown})
+    }else if(answer.status==='succeeded'){
+      const old=byOperation.get(key)
+      if(old){s.resolved.push({error:old.index,success:answer.index,operation:old.operation,managed:true,errorCall:old.callIndex,successCall:call.index});byOperation.delete(key)}
+      // File and commit extraction reflects completed successful calls only;
+      // a separate result replaces provisional inline evidence as necessary.
+      const entry=toolEntry(call,answer)
+      for(const line of answer.files??extractFiles([entry],call.displayCwd))addFact(s.files,{index:answer.index,role:answer.source==='result'?'user':'assistant',text:line,managed:true})
+      for(const line of answer.commits??extractCommits([entry]))addFact(s.commits,{index:answer.index,role:answer.source==='result'?'user':'assistant',text:line,managed:true})
+    }
+  }
+  s.context=keepContext(context)
   s.answered=[...answered.values()]
   s.inflight=[...inflight.values()]
   s.pending=[...byOperation.values()].sort((a,b)=>a.index-b.index)
   return s
 }
-function fit(text:string,tokens:number):string {
-  if(tokens<=0)return ''
-  if(estimateTokens(text)<=tokens)return text
-  let lo=0,hi=text.length
-  while(lo<hi){const m=Math.ceil((lo+hi)/2);if(estimateTokens(text.slice(0,m)+'…')<=tokens)lo=m;else hi=m-1}
-  return lo?text.slice(0,lo)+'…':''
-}
+const fit=clipTokens
 const lineOf=(f:Fact)=>`- [${f.role} #${f.index}] ${f.text.replace(/\s+/g,' ')}`
 function section(title:string,lines:string[],budget:number,omitted=0):string{
   if(!lines.length||budget<20)return ''
@@ -247,7 +288,7 @@ export function makeSummary(state:State,rows:readonly Row[],budget=8000,instruct
   budget=Math.max(1200,Math.floor(budget))
   const constraints=state.constraints.slice().reverse().map(lineOf)
   const decisions=state.decisions.slice().reverse().map(lineOf)
-  const errors=state.pending.slice().reverse().map(p=>`- [#${p.index} ${p.tool}] ${p.operation}: ${p.text.replace(/\s+/g,' ')}`)
+  const errors=state.pending.slice().reverse().map(p=>`- [#${p.index} ${p.tool}] ${p.operation}${p.contextKnown===false?' (execution context unknown; verify before clearing)':''}: ${p.text.replace(/\s+/g,' ')}`)
   const entries=rows.flatMap(r=>toEntries([r.message]).map(e=>({...e,index:r.index})))
   const goals=[state.latest&&state.latest.index!==state.goal?.index&&`- [Scope change] ${lineOf(state.latest).slice(2)}`,state.goal&&lineOf(state.goal),...(state.scopeChanges??[]).filter(f=>f.index!==state.latest?.index).slice().reverse().map(f=>`- [Earlier scope change] ${lineOf(f).slice(2)}`)].filter(Boolean) as string[]
   const current=buildCurrentState(state.context??entries,cwd).map(s=>'- '+s)

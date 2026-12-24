@@ -16,6 +16,21 @@ const settingsOf=(o:PluginOptions):Settings=>({
 })
 type Scope={archive:Archive;recall:RecallService;id:string}
 const scopes=new Map<string,Scope>()
+// The host's conditional write is mandatory for immutable archive commits.
+// Refuse unversioned, symbolic-link or non-file targets rather than falling
+// back to an unconditional write with race-prone read/exists checks.
+async function archiveVersion($:EngineInterface,p:string):Promise<number>{
+  if(!await $.fs.exists(p))return 0
+  const stat=await $.fs.stat(p),version=stat.version
+  if(stat.kind!=='file'||stat.isLink||typeof version!=='number'||!Number.isSafeInteger(version)||version<=0)
+    throw Error('archive file version unavailable or unsafe: '+p)
+  return version
+}
+async function archiveWriteIfVersion($:EngineInterface,p:string,x:string,ifVersion:number):Promise<boolean>{
+  const result=await $.fs.write(p,x,{ifVersion})
+  if(typeof result?.isSet!=='boolean')throw Error('archive conditional write result unavailable: '+p)
+  return result.isSet
+}
 async function scope($:EngineInterface,agentId?:string):Promise<Scope>{
   const home=await $.env.get('HOME')
   if(!home||!home.startsWith('/'))throw Error('HOME is unavailable or not absolute')
@@ -25,7 +40,7 @@ async function scope($:EngineInterface,agentId?:string):Promise<Scope>{
   let s=scopes.get(mapKey)
   if(!s){
     const dir=home+'/.claude/blackhole-hardened/'+key
-    const archive=new Archive({read:p=>$.fs.read(dir+'/'+p),write:async(p,x)=>{await $.fs.write(dir+'/'+p,x)},exists:p=>$.fs.exists(dir+'/'+p)})
+    const archive=new Archive({read:p=>$.fs.read(dir+'/'+p),write:async(p,x)=>{await $.fs.write(dir+'/'+p,x)},exists:p=>$.fs.exists(dir+'/'+p),version:p=>archiveVersion($,dir+'/'+p),writeIfVersion:(p,x,v)=>archiveWriteIfVersion($,dir+'/'+p,x,v)})
     s={archive,recall:new RecallService(archive),id:key};scopes.set(mapKey,s)
     if(scopes.size>16)scopes.delete(scopes.keys().next().value!)
   }
@@ -35,18 +50,29 @@ async function scope($:EngineInterface,agentId?:string):Promise<Scope>{
   s.archive.io.read=p=>$.fs.read(dir+'/'+p)
   s.archive.io.write=async(p,x)=>{await $.fs.write(dir+'/'+p,x)}
   s.archive.io.exists=p=>$.fs.exists(dir+'/'+p)
+  s.archive.io.version=p=>archiveVersion($,dir+'/'+p)
+  s.archive.io.writeIfVersion=(p,x,v)=>archiveWriteIfVersion($,dir+'/'+p,x,v)
   return s
+}
+function completeWindow(rows:SessionMessage[],scopeName:string):SessionMessage[]{
+  if(!Array.isArray(rows))throw Error(scopeName+' transcript unavailable')
+  // The documented ordinary read returns the newest 4096 rows, not a
+  // guaranteed complete window at that exact length. A missing prefix can
+  // hide the installed summary and silently reset #N evidence identities.
+  if(rows.length>=4096)throw Error(scopeName+' transcript possibly incomplete (4096-row read cap); refusing unstable evidence identities until the complete window is available')
+  return rows
 }
 async function messages($:EngineInterface,agentId?:string):Promise<SessionMessage[]>{
   if(agentId===undefined){
-    // Current-session ID read exposes all rows since the last compact on recent
-    // hosts. Older hosts may deny this form; use their normal active-window read.
+    // By-id alone is documented to expose all rows since last compaction,
+    // including windows larger than 4096. Only an unavailable by-id request
+    // falls back to the ordinary capped read, which must prove completeness.
     try{const full=await $.session.messages({id:await $.session.id()});if(Array.isArray(full))return full}catch{/* compatibility fallback */}
-    return $.session.messages()
+    return completeWindow(await $.session.messages(),'main')
   }
   const m=await $.session.messages({agentId})
   if(!Array.isArray(m))throw Error('agent transcript unavailable')
-  return m
+  return completeWindow(m,'agent')
 }
 let queue:Promise<unknown>=Promise.resolve()
 const serial=<T>(fn:()=>Promise<T>):Promise<T>=>{const r=queue.then(fn,fn);queue=r.catch(()=>undefined);return r}
@@ -104,7 +130,8 @@ async function fire($:EngineInterface,runtime:IdleRuntime,cfg:Settings,armed:num
     // Re-read metadata at firing as well as reacting to measurements. A
     // refresh (including a TTL/margin change) may move the target forwards.
     const target=idleTarget(usage.promptCache,now,cfg)
-    if(target!==undefined&&target>now){await arm($,runtime,cfg);return}
+    if(target===undefined){disarm(runtime);return}
+    if(target>now){await arm($,runtime,cfg);return}
     // Count only newly accumulated rows after authenticating the installed
     // handoff. Do not let a forged first-row marker exempt real context.
     const tokens=await serial(async()=>{
@@ -113,7 +140,14 @@ async function fire($:EngineInterface,runtime:IdleRuntime,cfg:Settings,armed:num
       return tokenEstimate(rowsFor(payload(live,parent?.id??null),parent?.id??null,0))
     })
     const currentId=await $.session.id()
+    // Reading and verifying a large archive can itself cross the expiry or
+    // a cache refresh. Validate current warmth and deadline just before the
+    // notice, not merely before beginning asynchronous filesystem work.
+    const latest=await $.session.usage(),latestNow=await $.clock.now()
     if(armed!==runtime.generation||!eligible(runtime)||currentId!==id)return
+    const latestTarget=idleTarget(latest.promptCache,latestNow,cfg)
+    if(latestTarget===undefined){disarm(runtime);return}
+    if(latestTarget>latestNow){await arm($,runtime,cfg);return}
     // One attempt (including below-threshold skips) per idle stretch. A
     // measurement caused by compaction itself must not trigger another.
     runtime.attempted=true

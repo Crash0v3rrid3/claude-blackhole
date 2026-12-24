@@ -70,3 +70,18 @@
 - Restore native mod tests, strict API type checking, multilingual parser
   regression coverage, and multi-epoch benchmark evidence.
 - Unsealed development archives are not migrated automatically.
+
+### Second PR review remediation
+
+- Publish epoch parts, manifests and seals using conditional file-version
+  writes. Competing instances verify the winning manifest; never replace
+  its metadata after publication.
+- Verify durable indexes and evidence packs on every recall, even with a warm
+  ranking cache. Refuse potentially truncated 4,096-row fallback reads.
+- Recheck cache warmth and expiry before publishing idle advisories, including
+  after asynchronous archive validation.
+- Correct actual host tool-result metadata handling, conservative exact-operation
+  matching and separate-result evidence retention; clip summaries at safe
+  Unicode boundaries.
+- Extend native and pure regression coverage; benchmark with host-shaped
+  assistant calls and separate user result rows.

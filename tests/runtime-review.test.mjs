@@ -10,19 +10,40 @@ const workload=marker=>[
   }]}
 ]
 const deferred=()=>{let resolve;const promise=new Promise(r=>{resolve=r});return {promise,resolve}}
-function harness({ttl='5m'}={}){
+function harness({ttl='5m',denyFullRead=false,missingVersion=false,missingCasResult=false}={}){
   let now=1000,sessionId='session-A',cache={isWarm:true,ttl,expiresAt:now+(ttl==='5m'?300000:3600000)}
   const sessions=new Map([['session-A',new Map([[undefined,workload('MAIN_MARKER')]])]])
-  const files=new Map(),timers=new Map(),handlers=new Map(),logs=[]
-  let timerId=0,calls=0
+  const files=new Map(),versions=new Map(),timers=new Map(),handlers=new Map(),logs=[]
+  let timerId=0,calls=0,versionId=0,onMessages
   const current=(agentId)=>sessions.get(sessionId)?.get(agentId)
   const setCurrent=(messages,agentId)=>sessions.get(sessionId).set(agentId,messages)
   const swap=id=>{sessionId=id;if(!sessions.has(id))sessions.set(id,new Map([[undefined,workload('NEW_SESSION_MARKER')]]))}
   const $={
     env:{get:async()=>'/home/test'},
-    fs:{read:async p=>{if(!files.has(p))throw Error('ENOENT '+p);return files.get(p)},write:async(p,x)=>{files.set(p,x)},exists:async p=>files.has(p)},
+    fs:{
+      read:async p=>{if(!files.has(p))throw Error('ENOENT '+p);return files.get(p)},
+      write:async(p,x,options)=>{
+        const old=versions.get(p)??0
+        if(options&&old!==options.ifVersion)return {isSet:false,version:old}
+        files.set(p,x);const version=++versionId;versions.set(p,version)
+        if(options&&!missingCasResult)return {isSet:true,version}
+      },
+      exists:async p=>files.has(p),
+      stat:async p=>{
+        if(!files.has(p))throw Error('ENOENT '+p)
+        return {kind:'file',size:files.get(p).length,mtimeMs:1,isLink:false,version:missingVersion?undefined:versions.get(p)}
+      }
+    },
     session:{id:async()=>sessionId,cwd:async()=>'/work/app',usage:async()=>({promptCache:cache}),
-      messages:async(args)=>current(args?.agentId)??{deny:'Agent transcript unavailable'},
+      messages:async(args)=>{
+        if(onMessages)await onMessages()
+        if(args?.id&&denyFullRead)return {deny:'By-id read unavailable'}
+        const rows=current(args?.agentId)
+        if(!rows)return {deny:'Agent transcript unavailable'}
+        // The documented ordinary SessionMessage read returns at most 4096
+        // newest rows; only the by-id form exposes the complete main window.
+        return args?.id?rows:rows.slice(-4096)
+      },
       // A plugin-origin call does not reenter its own session.compact hook.
       compact:async()=>{calls++;throw Error('unsafe self-dispatch')}
     },
@@ -49,7 +70,7 @@ function harness({ttl='5m'}={}){
   const drain=async()=>{for(let i=0;i<35;i++)await new Promise(r=>setImmediate(r))}
   const advance=async ms=>{now+=ms;for(const [id,t] of [...timers])if(t.due<=now){timers.delete(id);t.cb()}await drain()}
   const measure=async c=>{cache=c;await dispatch('session.measure',{changed:['promptCache'],promptCache:c})}
-  return {dispatch,compact,recall,advance,drain,measure,advisories,handlers,files,timers,logs,setCurrent,swap,now:()=>now,get calls(){return calls}}
+  return {dispatch,compact,recall,advance,drain,measure,advisories,handlers,files,timers,logs,setCurrent,swap,setCache:c=>{cache=c},setArchiveFaults:(faults)=>{missingVersion=faults.missingVersion??false;missingCasResult=faults.missingCasResult??false},onMessages:fn=>{onMessages=fn},now:()=>now,get calls(){return calls}}
 }
 test('shorter cache TTL immediately replaces the previous one-hour timer',async()=>{
   const h=harness({ttl:'1h'})
@@ -162,4 +183,93 @@ test('bare /blackhole never starts plugin-origin native compaction',async()=>{
   await h.advance(1)
   assert.equal(h.calls,0)
   assert.equal(h.files.size,0)
+})
+
+const crowded=(marker,count)=>Array.from({length:count},(_,i)=>({role:'user',text:i?('message '+i):marker,toolUses:[]}))
+test('main by-id full read permits more than 4096 rows and preserves #0',async()=>{
+  const h=harness()
+  h.setCurrent(crowded('FIRST_MAIN_ROW',4097))
+  assert.match(await h.recall(undefined),/FIRST_MAIN_ROW/)
+})
+test('main fallback refuses exactly capped rows instead of resetting recall identities',async()=>{
+  const h=harness({denyFullRead:true})
+  h.setCurrent(crowded('MISSING_FIRST_MAIN_ROW',4097))
+  const result=await h.recall(undefined)
+  assert.match(result,/incomplete.*4096/i)
+  assert.doesNotMatch(result,/message 1/)
+  assert.equal(h.files.size,0)
+})
+test('agent capped read refuses exactly 4096 rows rather than presenting a false #0',async()=>{
+  const h=harness()
+  h.setCurrent(crowded('MISSING_FIRST_AGENT_ROW',4097),'agent-1')
+  const result=await h.recall('agent-1')
+  assert.match(result,/incomplete.*4096/i)
+  assert.doesNotMatch(result,/message 1/)
+  assert.equal(h.files.size,0)
+})
+test('genuine short main fallback and agent windows still support recall',async()=>{
+  const h=harness({denyFullRead:true})
+  h.setCurrent(workload('FIRST_AGENT_ROW'),'agent-1')
+  assert.match(await h.recall(undefined),/MAIN_MARKER/)
+  assert.match(await h.recall('agent-1'),/FIRST_AGENT_ROW/)
+})
+test('an armed timer does not advise after missing, expired, or cold cache metadata',async()=>{
+  for(const state of [undefined,{isWarm:true,ttl:'5m',expiresAt:2000},{isWarm:false,ttl:'5m',expiresAt:500000}]){
+    const h=harness()
+    await h.dispatch('turn.complete',{turnId:'t'})
+    assert.equal(h.timers.size,1)
+    h.setCache(state)
+    await h.advance(270000)
+    assert.equal(h.advisories().length,0)
+    assert.equal(h.calls,0)
+    assert.equal(h.files.size,0)
+    assert.equal(h.timers.size,0)
+    // A later genuine refresh should rearm: the earlier notice never fired.
+    await h.measure({isWarm:true,ttl:'5m',expiresAt:h.now()+300000})
+    await h.advance(270000)
+    assert.equal(h.advisories().length,1)
+  }
+})
+test('a late timer that misses the actual deadline emits no advisory',async()=>{
+  const h=harness()
+  await h.dispatch('turn.complete',{turnId:'t'})
+  await h.advance(300000)
+  assert.equal(h.advisories().length,0)
+})
+test('timer rechecks a refreshed expiry even before a measure event arrives',async()=>{
+  const h=harness()
+  await h.dispatch('turn.complete',{turnId:'t'})
+  await h.advance(100000)
+  h.setCache({isWarm:true,ttl:'5m',expiresAt:h.now()+300000})
+  await h.advance(170000)
+  assert.equal(h.advisories().length,0)
+  await h.advance(100000)
+  assert.equal(h.advisories().length,1)
+})
+test('missing cache metadata during asynchronous archive inspection suppresses advisory',async()=>{
+  const h=harness()
+  await h.dispatch('turn.complete',{turnId:'t'})
+  h.onMessages(async()=>h.setCache(undefined))
+  await h.advance(270000)
+  assert.equal(h.advisories().length,0)
+})
+
+test('host adapter rejects missing conditional-write result instead of installing summary',async()=>{
+  const h=harness({missingCasResult:true})
+  const result=await h.compact()
+  assert.match(result.skip,/conditional write result unavailable|original context retained/i)
+  assert.equal(result.messages,undefined)
+  assert.equal([...h.files.keys()].filter(p=>p.endsWith('/manifest.sha256')).length,0)
+})
+test('host adapter refuses to replace interrupted partial bytes without a stat version',async()=>{
+  const h=harness({missingCasResult:true})
+  assert.ok((await h.compact()).skip)
+  assert.ok(h.files.size>0)
+  for(const path of h.files.keys())h.files.set(path,'interrupted partial bytes')
+  const before=new Map(h.files)
+  h.setArchiveFaults({missingVersion:true})
+  const result=await h.compact()
+  assert.match(result.skip,/file version unavailable|original context retained/i)
+  assert.equal(result.messages,undefined)
+  for(const [path,bytes] of before)assert.equal(h.files.get(path),bytes)
 })

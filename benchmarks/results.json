@@ -11,23 +11,24 @@
       "idleCompaction": true,
       "idleMarginLongMs": 300000,
       "idleMarginShortMs": 30000
-    }
+    },
+    "tool_result_fixtures": "assistant success omits isError; paired user results contain boolean isError"
   },
   "workloads": [
     {
       "name": "tool-heavy",
       "input_tokens_est": 117002,
       "original_summary_tokens_est": 1443,
-      "hardened_summary_tokens_est": 1329,
+      "hardened_summary_tokens_est": 1484,
       "original_reduction_pct": 98.77,
-      "hardened_reduction_pct": 98.86,
-      "original_median_ms": 47.92,
-      "hardened_median_ms": 162.96,
+      "hardened_reduction_pct": 98.73,
+      "original_median_ms": 85.62,
+      "hardened_median_ms": 415.73,
       "original_archive_bytes": 489131,
-      "hardened_archive_bytes": 783642,
-      "original_recall_ms": 41.3,
-      "hardened_cold_recall_ms": 33.59,
-      "hardened_warm_recall_ms": 2.6
+      "hardened_archive_bytes": 1640658,
+      "original_recall_ms": 48.58,
+      "hardened_cold_recall_ms": 61.61,
+      "hardened_warm_recall_ms": 61.59
     },
     {
       "name": "long-discussion",
@@ -36,70 +37,70 @@
       "hardened_summary_tokens_est": 2672,
       "original_reduction_pct": 67.2,
       "hardened_reduction_pct": 96.98,
-      "original_median_ms": 16.44,
-      "hardened_median_ms": 127.75,
+      "original_median_ms": 36.13,
+      "hardened_median_ms": 173.98,
       "original_archive_bytes": 545885,
       "hardened_archive_bytes": 1052167,
-      "original_recall_ms": 23.07,
-      "hardened_cold_recall_ms": 18.45,
-      "hardened_warm_recall_ms": 2.43
+      "original_recall_ms": 34.24,
+      "hardened_cold_recall_ms": 41.96,
+      "hardened_warm_recall_ms": 15.73
     },
     {
       "name": "mixed-coding",
       "input_tokens_est": 46891,
       "original_summary_tokens_est": 3069,
-      "hardened_summary_tokens_est": 1078,
+      "hardened_summary_tokens_est": 1260,
       "original_reduction_pct": 93.46,
-      "hardened_reduction_pct": 97.7,
-      "original_median_ms": 18.39,
-      "hardened_median_ms": 54.45,
+      "hardened_reduction_pct": 97.31,
+      "original_median_ms": 19.89,
+      "hardened_median_ms": 147.42,
       "original_archive_bytes": 208966,
-      "hardened_archive_bytes": 368810,
-      "original_recall_ms": 13.22,
-      "hardened_cold_recall_ms": 12.54,
-      "hardened_warm_recall_ms": 1.71
+      "hardened_archive_bytes": 772972,
+      "original_recall_ms": 13.67,
+      "hardened_cold_recall_ms": 17.77,
+      "hardened_warm_recall_ms": 16.54
     }
   ],
   "multi_epoch": [
     {
       "epoch": 1,
       "new_tokens_est": 27862,
-      "original_median_ms": 11.32,
-      "hardened_median_ms": 27.19,
+      "original_median_ms": 12.52,
+      "hardened_median_ms": 53.74,
       "original_summary_tokens_est": 578,
-      "hardened_summary_tokens_est": 669,
+      "hardened_summary_tokens_est": 766,
       "original_archive_bytes": 117160,
-      "hardened_archive_bytes": 192595
+      "hardened_archive_bytes": 398347
     },
     {
       "epoch": 2,
       "new_tokens_est": 27975,
-      "original_median_ms": 15.01,
-      "hardened_median_ms": 32.35,
+      "original_median_ms": 24.61,
+      "hardened_median_ms": 90.57,
       "original_summary_tokens_est": 858,
-      "hardened_summary_tokens_est": 879,
+      "hardened_summary_tokens_est": 1024,
       "original_archive_bytes": 233936,
-      "hardened_archive_bytes": 386120
+      "hardened_archive_bytes": 828346
     },
     {
       "epoch": 3,
       "new_tokens_est": 28230,
-      "original_median_ms": 15.18,
-      "hardened_median_ms": 40.41,
+      "original_median_ms": 20.14,
+      "hardened_median_ms": 104.63,
       "original_summary_tokens_est": 1138,
-      "hardened_summary_tokens_est": 1088,
+      "hardened_summary_tokens_est": 1282,
       "original_archive_bytes": 351756,
-      "hardened_archive_bytes": 582527
+      "hardened_archive_bytes": 1293153
     },
     {
       "epoch": 4,
       "new_tokens_est": 32935,
-      "original_median_ms": 19.09,
-      "hardened_median_ms": 50.87,
+      "original_median_ms": 21.03,
+      "hardened_median_ms": 134.59,
       "original_summary_tokens_est": 1444,
-      "hardened_summary_tokens_est": 1329,
+      "hardened_summary_tokens_est": 1484,
       "original_archive_bytes": 489136,
-      "hardened_archive_bytes": 812252
+      "hardened_archive_bytes": 1856291
     }
   ],
   "accuracy": {
@@ -275,6 +276,14 @@
     "long_output_tail_preserved": {
       "original": false,
       "hardened": true
+    },
+    "historical_error_log_not_failed_read": {
+      "original": true,
+      "hardened": true
+    },
+    "separate_success_visible_in_summary": {
+      "original": false,
+      "hardened": true
     }
   },
   "additional_model_calls": {
@@ -283,8 +292,8 @@
   },
   "limitations": [
     "synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation",
-    "wall time includes local filesystem I/O, archive verification, index build, summary; excludes host/plugin overhead",
-    "original recall reloads raw archive, fork cold reads index and relevant packs, warm reuses local in-process cache",
+    "wall time includes local filesystem I/O, archive verification, index build, summary; single-writer timing adapter simulates host CAS, excludes host/plugin overhead",
+    "original recall reloads raw archive; both hardened cold and warm recall verify relevant durable data, warm reuses the in-process ranker only",
     "retrieval top-k curated small benchmark, not general semantic recall measurement",
     "four-epoch workload uses each implementation’s own preceding summary and identical new rows; hardened verifies all reachable archives each epoch"
   ]
