@@ -1,13 +1,43 @@
 {
   "name": "blackhole",
   "version": "0.3.0",
-  "description": "Hardened local-only compaction: lossless exposed-row archives, hybrid recall, evidence state and cache-aware idle timer.",
+  "description": "Hardened local-only compaction: verified exposed-row archives, hybrid recall, evidence state and cache-expiry reminders.",
   "userConfig": {
-    "summaryTokens": {"type":"number","title":"Summary token budget (estimated)","default":8000},
-    "minReduction": {"type":"number","title":"Minimum relative reduction (0 to 1)","default":0.2},
-    "idleCompaction": {"type":"boolean","title":"Cache-aware idle compaction","default":true},
-    "idleMinTokens": {"type":"number","title":"Minimum new conversation tokens for idle compaction","default":40000},
-    "idleMarginLongSeconds": {"type":"number","title":"1-hour cache safety margin in seconds","default":300},
-    "idleMarginShortSeconds": {"type":"number","title":"5-minute cache safety margin in seconds","default":30}
+    "summaryTokens": {
+      "type": "number",
+      "title": "Summary token budget (estimated)",
+      "default": 8000,
+      "description": "Maximum estimated tokens in a generated local handoff, excluding the system prompt and tool definitions."
+    },
+    "minReduction": {
+      "type": "number",
+      "title": "Minimum relative reduction (0 to 1)",
+      "default": 0.2,
+      "description": "Minimum estimated fractional context reduction required to install a local summary."
+    },
+    "idleCompaction": {
+      "type": "boolean",
+      "title": "Cache-expiry reminder (advisory only)",
+      "default": true,
+      "description": "Schedule a local advisory reminder near the actual warm prompt-cache expiry when the session is idle; does not initiate compaction."
+    },
+    "idleMinTokens": {
+      "type": "number",
+      "title": "Minimum new conversation tokens for idle compaction",
+      "default": 40000,
+      "description": "Minimum estimated new conversation tokens required for the cache-expiry reminder."
+    },
+    "idleMarginLongSeconds": {
+      "type": "number",
+      "title": "1-hour cache safety margin in seconds",
+      "default": 300,
+      "description": "Seconds before a one-hour warm prompt cache expires to show the advisory reminder."
+    },
+    "idleMarginShortSeconds": {
+      "type": "number",
+      "title": "5-minute cache safety margin in seconds",
+      "default": 30,
+      "description": "Seconds before a five-minute warm prompt cache expires to show the advisory reminder."
+    }
   }
 }

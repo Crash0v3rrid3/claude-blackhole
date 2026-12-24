@@ -130,7 +130,7 @@ const TASK_RE =
   /\b(fix|implement|add|create|build|refactor|debug|investigate|update|remove|delete|migrate|deploy|test|write|set up)\b|修正|実装|追加|作成|作って|作りたい|直して|リファクタ|調査|調べて|更新|削除|移行|デプロイ|テスト|書いて|設定|構築|導入|対応して|変更して/i
 
 const NOISE_SHORT_RE =
-  /^(ok|yes|no|sure|yeah|yep|go|hi|hey|thx|thanks|ok\b.*|y|n|k|はい|いいえ|うん|ok です|お願いします|ありがとう.*|続けて|どうぞ)\s*[.!?。！？]*$/i
+  /^(?:ok(?:ay)?|yes|no|sure|yeah|yep|go(?: ahead)?|continue|proceed|hi(?: there)?|hey(?: there)?|hello(?: there)?|good morning|good afternoon|good evening|do it|do that|(?:option|choice) [a-z0-9]+|thx|thanks(?: you)?|thank you|sounds good|looks good|agreed|approved|y|n|k|はい|いいえ|うん|ok です|お願いします|ありがとう.*|続けて|どうぞ)(?:[,.! ]+(?:go(?: ahead)?|continue|proceed|please|thanks))?\s*[.!?。！？]*$/i
 
 const NON_GOAL_RE =
   /^\s*[[│├└─╭╰]|```|^\s*(=[A-Z]+\(|function |const |let |var |import |export |class )|^(https?:|file:|\/[A-Za-z])\S*$|\\n|^\s*For each\b|\bin full\b[^\n]*\b(comments|issue|issues|PRs?|linked)\b/
@@ -144,12 +144,21 @@ const LEADING_CHARS = 200
 const stripLeadingBullet = (line: string): string =>
   line.replace(/^\s*(?:[-*+]|\d+\.)\s+/, '').trim()
 
-const isSubstantiveGoal = (line: string): boolean => {
+export const isSubstantiveGoal = (line: string): boolean => {
   const t = line.trim()
   const min = hasCjk(t) ? 3 : 6
-  if (t.length < min || t.length > MAX_GOAL_CHARS) return false
+  if (t.length < min) return false
   if (NOISE_SHORT_RE.test(t)) return false
   return !NON_GOAL_RE.test(t)
+}
+
+export const isScopeChange = (text: string): boolean => SCOPE_CHANGE_RE.test(text.slice(0, LEADING_CHARS))
+export const looksLikeTask = (text: string): boolean => TASK_RE.test(text.slice(0, LEADING_CHARS))
+export const goalLines = (text: string): string[] => {
+  const raw = nonEmptyLines(text)
+  const cut = raw.findIndex(l => TEMPLATE_SIGNAL_RE.test(l))
+  return (cut >= 0 ? raw.slice(0, cut) : raw)
+    .map(stripLeadingBullet).filter(isSubstantiveGoal).map(l => clip(l, MAX_GOAL_CHARS))
 }
 
 const indexSuffix = (index?: number): string => (index !== undefined ? ` (#${index})` : '')
@@ -160,12 +169,8 @@ export const extractGoals = (entries: Entry[]): string[] => {
   let latestIndex: number | undefined
   for (const e of entries) {
     if (e.role !== 'user') continue
-    const raw = nonEmptyLines(e.text)
-    const cut = raw.findIndex(l => TEMPLATE_SIGNAL_RE.test(l))
-    const lines = (cut >= 0 ? raw.slice(0, cut) : raw)
-      .filter(isSubstantiveGoal)
-      .map(stripLeadingBullet)
-      .filter(l => l.length >= (hasCjk(l) ? 3 : 6))
+    if (isNotification(e)) continue
+    const lines = goalLines(e.text)
     const first = lines[0]
     if (first === undefined) continue
     if (goals.length === 0) {
@@ -202,6 +207,8 @@ const PREF_PATTERNS = [
   /必ず|常に|いつも|今後|以後|次から|これから(?:は)?|絶対に?|しないで|しないように|使わないで|避けて|禁止|やめて|ではなく|じゃなくて|違います|間違って|元に戻して|好み|優先して/,
 ]
 
+export const matchesPreference = (line: string): boolean => PREF_PATTERNS.some(p => p.test(line))
+
 const INTERROGATIVE_START_RE = /^(?:what|where|when|who|whom|whose|why|how|which)\b/i
 const CJK_INTERROGATIVE_RE = /为什么|怎么|如何|什么|哪里|哪个|何|なぜ|なんで|どう|どこ|どれ|どの|いつ|誰/
 
@@ -215,7 +222,7 @@ export const extractPreferences = (entries: Entry[]): string[] => {
       const q = line.replace(/^[“‘"'「『]+/, '').replace(/[”’"'」』]+$/, '')
       const isQuestion = q.endsWith('?') || q.endsWith('？')
       if (isQuestion && (INTERROGATIVE_START_RE.test(q) || CJK_INTERROGATIVE_RE.test(q))) continue
-      if (!PREF_PATTERNS.some(p => p.test(line))) continue
+      if (!matchesPreference(line)) continue
       const key = line.toLowerCase()
       if (seen.has(key)) continue
       seen.add(key)
@@ -454,7 +461,7 @@ const commandKey = (command: string): string => {
   return sub && /^[a-z][\w:-]*$/.test(sub) ? `${programOf(words)} ${sub}` : programOf(words)
 }
 
-const isReadOnly = (command: string): boolean =>
+export const isReadOnly = (command: string): boolean =>
   shellCommands(command)
     .map(withoutEnv)
     .filter(w => w.length > 0)
@@ -664,7 +671,8 @@ const STATE_TOOLS = 8
 /** Tool calls at the very end that also show the first line of their result. */
 const STATE_TOOL_RESULTS = 3
 /** A request this short ("go", "案Aで") answers the assistant's last proposal; show that too. CJK packs more per char. */
-const isThin = (text: string): boolean => text.trim().length <= (hasCjk(text) ? 20 : 40)
+export const isThin = (text: string): boolean =>
+  !looksLikeTask(text) && !isScopeChange(text) && text.trim().length <= (hasCjk(text) ? 20 : 40)
 
 const oneLineState = (text: string, tokens: number): string => clipTokens(text, tokens).replace(/\n+/g, ' ⏎ ')
 
@@ -687,7 +695,7 @@ export const buildCurrentState = (entries: Entry[], cwd?: string): string[] => {
     if (isNotification(u) || isThin(u.text)) {
       const before = entries.slice(0, lastUser)
       const proposal = [...before].reverse().find(e => e.role === 'assistant' && e.text.trim())
-      if (proposal) out.push(`It answers the assistant's message${indexSuffix(proposal.index)}: ${oneLineState(proposal.text, STATE_PROPOSAL_TOKENS)}`)
+      if (proposal) out.push(`Preceding assistant's message${indexSuffix(proposal.index)}: ${oneLineState(proposal.text, STATE_PROPOSAL_TOKENS)}`)
       const request = [...before]
         .reverse()
         .find(e => e.role === 'user' && !isNotification(e) && !isThin(e.text))
@@ -698,17 +706,17 @@ export const buildCurrentState = (entries: Entry[], cwd?: string): string[] => {
   const reply = [...after].reverse().find(e => e.role === 'assistant' && e.text.trim())
   if (reply) out.push(`Last assistant reply${indexSuffix(reply.index)}: ${oneLineState(reply.text, STATE_ASSISTANT_TOKENS)}`)
   const replyAt = reply ? after.indexOf(reply) : -1
-  const tools = after.slice(Math.max(replyAt, 0)).flatMap(e => e.tools).slice(-STATE_TOOLS)
+  const tools = after.slice(Math.max(replyAt, 0)).flatMap(e => e.tools.map(t => ({t, index:e.index}))).slice(-STATE_TOOLS)
   // A read's first line (a line count, a file's first line) says nothing; a build's or test's does.
   const tellsOutcome = (t: EntryTool): boolean =>
     t.name === 'Bash' && typeof t.input.command === 'string' && !isReadOnly(t.input.command) && t.text.trim().length > 0
-  tools.forEach((t, i) => {
+  tools.forEach(({t,index}, i) => {
     const result = t.isError
       ? ` → [tool_error] ${errorLine(t.text)}`
       : i >= tools.length - STATE_TOOL_RESULTS && tellsOutcome(t)
         ? ` → ${firstLine(t.text, 160)}`
         : ''
-    out.push(`Then: ${toolOneLiner(t, cwd)}${result}`)
+    out.push(`Then: ${toolOneLiner(t, cwd)}${result}${indexSuffix(index)}`)
   })
   return out
 }

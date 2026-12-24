@@ -18,46 +18,88 @@
       "name": "tool-heavy",
       "input_tokens_est": 117002,
       "original_summary_tokens_est": 1443,
-      "hardened_summary_tokens_est": 779,
+      "hardened_summary_tokens_est": 1329,
       "original_reduction_pct": 98.77,
-      "hardened_reduction_pct": 99.33,
-      "original_median_ms": 33.66,
-      "hardened_median_ms": 83.78,
+      "hardened_reduction_pct": 98.86,
+      "original_median_ms": 47.92,
+      "hardened_median_ms": 162.96,
       "original_archive_bytes": 489131,
-      "hardened_archive_bytes": 772783,
-      "original_recall_ms": 27.72,
-      "hardened_cold_recall_ms": 20.62,
-      "hardened_warm_recall_ms": 1.73
+      "hardened_archive_bytes": 783642,
+      "original_recall_ms": 41.3,
+      "hardened_cold_recall_ms": 33.59,
+      "hardened_warm_recall_ms": 2.6
     },
     {
       "name": "long-discussion",
       "input_tokens_est": 88420,
       "original_summary_tokens_est": 29004,
-      "hardened_summary_tokens_est": 3390,
+      "hardened_summary_tokens_est": 2672,
       "original_reduction_pct": 67.2,
-      "hardened_reduction_pct": 96.17,
-      "original_median_ms": 12.58,
-      "hardened_median_ms": 223.01,
+      "hardened_reduction_pct": 96.98,
+      "original_median_ms": 16.44,
+      "hardened_median_ms": 127.75,
       "original_archive_bytes": 545885,
-      "hardened_archive_bytes": 1049246,
-      "original_recall_ms": 19.04,
-      "hardened_cold_recall_ms": 11.1,
-      "hardened_warm_recall_ms": 0.91
+      "hardened_archive_bytes": 1052167,
+      "original_recall_ms": 23.07,
+      "hardened_cold_recall_ms": 18.45,
+      "hardened_warm_recall_ms": 2.43
     },
     {
       "name": "mixed-coding",
       "input_tokens_est": 46891,
       "original_summary_tokens_est": 3069,
-      "hardened_summary_tokens_est": 1217,
+      "hardened_summary_tokens_est": 1078,
       "original_reduction_pct": 93.46,
-      "hardened_reduction_pct": 97.4,
-      "original_median_ms": 14.34,
-      "hardened_median_ms": 31.7,
+      "hardened_reduction_pct": 97.7,
+      "original_median_ms": 18.39,
+      "hardened_median_ms": 54.45,
       "original_archive_bytes": 208966,
-      "hardened_archive_bytes": 365400,
-      "original_recall_ms": 11,
-      "hardened_cold_recall_ms": 7.27,
-      "hardened_warm_recall_ms": 0.8
+      "hardened_archive_bytes": 368810,
+      "original_recall_ms": 13.22,
+      "hardened_cold_recall_ms": 12.54,
+      "hardened_warm_recall_ms": 1.71
+    }
+  ],
+  "multi_epoch": [
+    {
+      "epoch": 1,
+      "new_tokens_est": 27862,
+      "original_median_ms": 11.32,
+      "hardened_median_ms": 27.19,
+      "original_summary_tokens_est": 578,
+      "hardened_summary_tokens_est": 669,
+      "original_archive_bytes": 117160,
+      "hardened_archive_bytes": 192595
+    },
+    {
+      "epoch": 2,
+      "new_tokens_est": 27975,
+      "original_median_ms": 15.01,
+      "hardened_median_ms": 32.35,
+      "original_summary_tokens_est": 858,
+      "hardened_summary_tokens_est": 879,
+      "original_archive_bytes": 233936,
+      "hardened_archive_bytes": 386120
+    },
+    {
+      "epoch": 3,
+      "new_tokens_est": 28230,
+      "original_median_ms": 15.18,
+      "hardened_median_ms": 40.41,
+      "original_summary_tokens_est": 1138,
+      "hardened_summary_tokens_est": 1088,
+      "original_archive_bytes": 351756,
+      "hardened_archive_bytes": 582527
+    },
+    {
+      "epoch": 4,
+      "new_tokens_est": 32935,
+      "original_median_ms": 19.09,
+      "hardened_median_ms": 50.87,
+      "original_summary_tokens_est": 1444,
+      "hardened_summary_tokens_est": 1329,
+      "original_archive_bytes": 489136,
+      "hardened_archive_bytes": 812252
     }
   ],
   "accuracy": {
@@ -243,6 +285,7 @@
     "synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation",
     "wall time includes local filesystem I/O, archive verification, index build, summary; excludes host/plugin overhead",
     "original recall reloads raw archive, fork cold reads index and relevant packs, warm reuses local in-process cache",
-    "retrieval top-k curated small benchmark, not general semantic recall measurement"
+    "retrieval top-k curated small benchmark, not general semantic recall measurement",
+    "four-epoch workload uses each implementation’s own preceding summary and identical new rows; hardened verifies all reachable archives each epoch"
   ]
 }

@@ -1,9 +1,16 @@
 {
-  "name":"claude-blackhole-hardened",
-  "version":"0.3.0",
-  "private":true,
-  "type":"module",
-  "scripts":{"test":"node --test tests/*.test.mjs","bench":"node benchmarks/benchmark.mjs"},
-  "engines":{"node":">=24.0.0"},
-  "license":"MIT"
+  "name": "claude-blackhole-hardened",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "bench": "node benchmarks/benchmark.mjs",
+    "test:host": "claude plugin validate . && claude plugin test .",
+    "typecheck": "tsc -p . --noEmit"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "license": "MIT"
 }

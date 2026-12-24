@@ -55,3 +55,18 @@
 - Separated agent scopes; disabled destructive automatic cleanup.
 - Added dependency-free regression tests and reproducible original-vs-fork
   benchmarks. Live Claude Code validation remains outstanding.
+
+### PR review remediation
+
+- Bind the installed handoff to a sealed manifest; verify every reachable
+  historical blob before replacing context. Recover interrupted publication
+  safely, and refuse unknown or edited summary markers.
+- Preserve real goals, prior proposals, chronological reaffirmations,
+  case-sensitive constraints, and deduplicated cross-epoch tool outcomes.
+- Harden timer lifecycle and separate main/subagent scope identities.
+- Native CLI tests exposed a host-origin dispatch hazard: this plugin's own
+  compaction call can bypass its hook. The cache-expiry timer is advisory
+  only; use host-origin /compact or automatic compaction callbacks.
+- Restore native mod tests, strict API type checking, multilingual parser
+  regression coverage, and multi-epoch benchmark evidence.
+- Unsealed development archives are not migrated automatically.

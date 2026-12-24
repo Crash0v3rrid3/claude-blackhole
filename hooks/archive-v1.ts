@@ -1,4 +1,4 @@
-// Append-only, manifest-last archive. Only epochs reachable from the installed
+// Append-only, sealed-manifest archive. Only epochs reachable from the installed
 // summary are authoritative; abandoned attempts do not affect active history.
 import { estimateTokens } from './text.ts'
 import { sha256 } from './hash.ts'
@@ -8,20 +8,27 @@ export type Row = { index: number; id: string; message: SessionMessage }
 export type BlobRef = { parts: number; chars: number; checksum: string }
 export type Io = { read(path:string):Promise<string>; write(path:string,text:string):Promise<void>; exists(path:string):Promise<boolean> }
 export type Pack = { start:number; count:number; blob:BlobRef }
-export type Epoch = { version:1; id:string; parent:string|null; start:number; count:number; packs:Pack[]; index:BlobRef; state:BlobRef; before:number; after:number; createdAt:number; reason:string }
+export type Epoch = { version:1; id:string; parent:string|null; start:number; count:number; packs:Pack[]; index:BlobRef; state:BlobRef; before:number; after:number; createdAt:number; reason:string; summaryHash:string }
 export const MARKER = /^\[blackhole hardened v1: ([a-f0-9]{24})\]\n/
 export const isEpochId = (v:string) => /^[a-f0-9]{24}$/.test(v)
 // IDs are 96-bit truncated SHA-256; blob integrity uses full SHA-256.
 export const digest = (s:string) => sha256(s).slice(0,24)
 export function parentOf(messages:readonly SessionMessage[]):string|null {
-  // Only the first row may be an installed summary; later quoted markers are data.
+  // Candidate only: use Archive.activeChain to prove the first row is an installed
+  // summary. Later quoted markers are data, not parent candidates.
   return messages[0]?.text.match(MARKER)?.[1] ?? null
 }
-export function payload(messages:readonly SessionMessage[]):readonly SessionMessage[] {
-  return parentOf(messages) ? messages.slice(1) : messages
+export function payload(messages:readonly SessionMessage[], parent:string|null=null):readonly SessionMessage[] {
+  // Callers must supply a verified parent to omit the synthetic handoff.
+  return parent&&parentOf(messages)===parent ? messages.slice(1) : messages
+}
+export function installSummary(template:string,id:string):string{
+  if(template.match(MARKER)?.[1]!=='0'.repeat(24)||!isEpochId(id))throw Error('invalid summary template')
+  return template.replace(MARKER,'[blackhole hardened v1: '+id+']\n')
 }
 export function rowsFor(messages:readonly SessionMessage[], parent:string|null, start:number):Row[] {
-  return payload(messages).map((message,i)=> {
+  // Convert exactly the supplied rows; marker detection never removes data here.
+  return messages.map((message,i)=> {
     // Ordinal + parent epoch distinguishes identical turns after different compactions.
     // Opaque engine handles/UUIDs may differ between preview and compact reads.
     const {handle:_h,uuid:_u,...stable}=message
@@ -40,6 +47,9 @@ function split(s:string, max=PART_CHARS):string[] {
   return out.length?out:['']
 }
 const json=(v:unknown)=>JSON.stringify(v)
+const hashSummary=(text:string)=>sha256(json(text))
+const isChecksum=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
+const validBlob=(ref:BlobRef)=>ref&&Number.isSafeInteger(ref.parts)&&ref.parts>=1&&ref.parts<=100_000&&Number.isSafeInteger(ref.chars)&&ref.chars>=0&&isChecksum(ref.checksum)
 const base=(id:string)=>{if(!isEpochId(id))throw Error('invalid epoch id');return 'epochs/'+id}
 export class Archive {
   readonly io:Io
@@ -52,20 +62,41 @@ export class Archive {
     return ref
   }
   async readBlob<T>(path:string,ref:BlobRef):Promise<T>{
-    if(!Number.isSafeInteger(ref.parts)||ref.parts<1||ref.parts>100_000||!Number.isSafeInteger(ref.chars)||ref.chars<0||!/^[a-f0-9]{64}$/.test(ref.checksum))throw Error('invalid blob metadata')
+    if(!validBlob(ref))throw Error('invalid blob metadata')
     const parts:string[]=[]
     for(let i=0;i<ref.parts;i++)parts.push(await this.io.read(path+'.'+i))
     const data=parts.join('')
     if(data.length!==ref.chars||sha256(data)!==ref.checksum)throw Error('archive checksum mismatch: '+path)
     return JSON.parse(data) as T
   }
-  async manifest(id:string):Promise<Epoch>{
-    const m=JSON.parse(await this.io.read(base(id)+'/manifest.json')) as Epoch
-    if(m.version!==1||m.id!==id||(m.parent!==null&&!isEpochId(m.parent))||!Number.isSafeInteger(m.start)||!Number.isSafeInteger(m.count)||m.start<0||m.count<0||!Array.isArray(m.packs))throw Error('invalid manifest')
+  private parseManifest(id:string,raw:string):Epoch{
+    const m=JSON.parse(raw) as Epoch
+    if(!m||m.version!==1||m.id!==id||(m.parent!==null&&(typeof m.parent!=='string'||!isEpochId(m.parent)))||!Number.isSafeInteger(m.start)||!Number.isSafeInteger(m.count)||m.start<0||m.count<1||!Array.isArray(m.packs)||!validBlob(m.index)||!validBlob(m.state)||!isChecksum(m.summaryHash)||!Number.isSafeInteger(m.before)||m.before<0||!Number.isSafeInteger(m.after)||m.after<0||!Number.isFinite(m.createdAt)||typeof m.reason!=='string')throw Error('invalid manifest')
     let start=m.start
-    for(const p of m.packs){if(p.start!==start||!Number.isSafeInteger(p.count)||p.count<1)throw Error('invalid archive pack');start+=p.count}
-    if(start!==m.start+m.count)throw Error('invalid archive count')
+    for(const p of m.packs){if(!p||p.start!==start||!Number.isSafeInteger(p.count)||p.count<1||!validBlob(p.blob))throw Error('invalid archive pack');start+=p.count}
+    if(!Number.isSafeInteger(start)||start!==m.start+m.count)throw Error('invalid archive count')
     return m
+  }
+  async manifest(id:string):Promise<Epoch>{
+    const path=base(id),raw=await this.io.read(path+'/manifest.json')
+    if(!await this.io.exists(path+'/manifest.sha256'))throw Error('archive manifest has no verified seal: '+id)
+    const seal=await this.io.read(path+'/manifest.sha256')
+    if(seal!==sha256(raw))throw Error('archive manifest checksum mismatch: '+id)
+    return this.parseManifest(id,raw)
+  }
+  async activeChain(messages:readonly SessionMessage[]):Promise<Epoch[]>{
+    const parent=parentOf(messages)
+    if(!parent){
+      if(messages[0]?.text.startsWith('[blackhole hardened v1:'))throw Error('invalid installed summary marker')
+      return []
+    }
+    const chain=await this.chain(parent),tail=chain.at(-1)!
+    // The synthetic handoff is the only row that may be omitted. Host-generated
+    // handles and UUIDs can change, but no added tool evidence may disappear.
+    const {text,role,toolUses,toolResults,handle:_h,uuid:_u,...extra}=messages[0]!
+    if(role!=='user'||!Array.isArray(toolUses)||toolUses.length!==0||(toolResults!==undefined&&(!Array.isArray(toolResults)||toolResults.length!==0))||Object.keys(extra).length!==0||hashSummary(text)!==tail.summaryHash)
+      throw Error('installed summary marker does not match archived summary: '+parent)
+    return chain
   }
   async chain(parent:string|null):Promise<Epoch[]>{
     const chain:Epoch[]=[], seen=new Set<string>()
@@ -89,17 +120,53 @@ export class Archive {
     const p=epoch.packs[i]!
     return (await this.pack(epoch,i))[index-p.start]
   }
-  async commit<T,S>(args:{parent:string|null;rows:Row[];index:T;state:S;before:number;after:number;createdAt:number;reason:string}):Promise<Epoch>{
-    const {parent,rows,index,state,before,after,createdAt,reason}=args
-    const id=digest((parent??'root')+':'+json(rows)+':'+json(state)+':'+before+':'+after)
+  async verify<T>(epoch:Epoch):Promise<T>{
+    // Do not use recall's in-process caches to establish integrity for a new
+    // compaction: every reachable blob must still exist and match its checksum.
+    for(let i=0;i<epoch.packs.length;i++)await this.pack(epoch,i)
+    await this.index(epoch)
+    return this.state<T>(epoch)
+  }
+  async commit<T,S>(args:{parent:string|null;rows:Row[];index:T;state:S;summary:string;before:number;after:number;createdAt:number;reason:string}):Promise<Epoch>{
+    const {parent,rows,index,state,summary,before,after,createdAt,reason}=args
+    // Include the handoff template, so equal estimated token counts with
+    // different wording/instructions cannot reuse an incompatible epoch.
+    const id=digest(json([parent,rows,state,summary,before,after]))
     const path=base(id), start=rows[0]?.index??0
-    if(await this.io.exists(path+'/manifest.json')){
-      const old=await this.manifest(id)
-      if(old.parent!==parent||old.start!==start||old.count!==rows.length)throw Error('archive id collision')
-      // Retry only trusts an existing epoch after checking every referenced blob.
-      for(let i=0;i<old.packs.length;i++)await this.pack(old,i)
-      await this.state(old);await this.index(old)
-      return old
+    if(!rows.length||parent===id)throw Error('invalid archive commit')
+    const summaryHash=hashSummary(installSummary(summary,id))
+    const manifestPath=path+'/manifest.json', sealPath=path+'/manifest.sha256'
+    const sealed=await this.io.exists(sealPath)
+    if(sealed&&!await this.io.exists(manifestPath))throw Error('sealed archive manifest missing')
+    if(await this.io.exists(manifestPath)){
+      const raw=await this.io.read(manifestPath)
+      let old:Epoch|undefined, sealComplete=false
+      if(sealed){
+        const seal=await this.io.read(sealPath), expected=sha256(raw)
+        sealComplete=seal===expected
+        // The seal is the last write. A truncated prefix of the expected seal
+        // is retryable only with the complete matching manifest and live data.
+        // Never rewrite manifest or blob data in the presence of any seal.
+        if(!sealComplete&&(seal.length>=expected.length||!expected.startsWith(seal)))throw Error('archive manifest checksum mismatch: '+id)
+        old=this.parseManifest(id,raw)
+      }else{
+        // No seal was installed, so this manifest could never have authorized
+        // removal of a live row. A partial manifest from an interrupted write
+        // can be rebuilt from the still-live input. I/O errors are not ignored.
+        try{old=this.parseManifest(id,raw)}catch{/* incomplete unsealed epoch */}
+      }
+      if(old){
+        if(old.parent!==parent||old.start!==start||old.count!==rows.length||old.before!==before||old.after!==after||old.summaryHash!==summaryHash)throw Error('archive id collision')
+        let offset=0
+        for(let i=0;i<old.packs.length;i++){
+          const batch=await this.pack(old,i)
+          if(json(batch)!==json(rows.slice(offset,offset+batch.length)))throw Error('archive id collision')
+          offset+=batch.length
+        }
+        if(json(await this.state(old))!==json(state)||json(await this.index(old))!==json(index))throw Error('archive id collision')
+        if(!sealComplete){await this.io.write(sealPath,sha256(raw));await this.manifest(id)}
+        return old
+      }
     }
     const packs:Pack[]=[]
     let batch:Row[]=[], length=2
@@ -107,10 +174,15 @@ export class Archive {
     for(const row of rows){const n=json(row).length+1;if(batch.length&&length+n>PACK_CHARS)await flush();batch.push(row);length+=n}
     await flush()
     const indexRef=await this.writeBlob(path+'/index',index), stateRef=await this.writeBlob(path+'/state',state)
-    const m:Epoch={version:1,id,parent,start,count:rows.length,packs,index:indexRef,state:stateRef,before,after,createdAt,reason}
-    // Install the manifest last. A crash before this point leaves an unreachable orphan.
-    await this.io.write(path+'/manifest.json',json(m))
-    if(json(await this.manifest(id))!==json(m))throw Error('manifest verification failed')
+    const m:Epoch={version:1,id,parent,start,count:rows.length,packs,index:indexRef,state:stateRef,before,after,createdAt,reason,summaryHash}
+    const raw=json(m)
+    // Verify manifest bytes before publishing the seal. Neither an incomplete
+    // manifest nor an unsealed complete manifest can become active history.
+    await this.io.write(manifestPath,raw)
+    if(await this.io.read(manifestPath)!==raw)throw Error('manifest verification failed')
+    this.parseManifest(id,raw)
+    await this.io.write(sealPath,sha256(raw))
+    if(json(await this.manifest(id))!==raw)throw Error('manifest verification failed')
     return m
   }
 }

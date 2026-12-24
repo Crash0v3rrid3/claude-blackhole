@@ -156,15 +156,15 @@ function harness({cacheTtl='5m',min=1000,initial=workload(),failWrite=false}={})
  const {io}=memoryIo()
  const $={
   env:{get:async()=>'/home/test'},fs:{...io,write:async(p,x)=>{if(failWrite)throw Error('mock disk fault');return io.write(p,x)}},
-  session:{id:async()=>'s1',cwd:async()=>'/work/app',messages:async()=>current,usage:async()=>({promptCache:cache}),compact:async(args)=>{calls++;const r=await dispatch('session.compact',{trigger:'plugin',messages:current,instructions:args?.instructions});if(r.messages)current=r.messages;return r}},
+  session:{id:async()=>'s1',cwd:async()=>'/work/app',messages:async()=>current,usage:async()=>({promptCache:cache}),compact:async()=>{calls++;throw Error('unsafe self-dispatch: own compaction hook skipped')}},
   clock:{now:async()=>now,after:(ms,cb)=>{const id=++timerId;timers.set(id,{due:now+ms,cb});return {cancel:()=>timers.delete(id)}}},
   ui:{log:s=>logs.push(s)},tool:{register:async()=>{}},command:{register:async()=>{}}
  }
- const on=(name,matcher,fn)=>{if(typeof matcher==='function'){fn=matcher;matcher=undefined};const arr=handlers.get(name)??[];arr.push({matcher,fn});handlers.set(name,arr)}
+ const on=(name,matcher,fn)=>{if(typeof matcher==='function'){fn=matcher;matcher=undefined};const arr=handlers.get(name)??[];arr.push({matcher,fn});handlers.set(name,arr);return {catch:()=>{}}}
  const dispatch=async(name,e)=>{const h=(handlers.get(name)??[]).find(h=>!h.matcher||Object.entries(h.matcher).every(([k,v])=>e[k]===v));assert.ok(h,'missing '+name);return h.fn($,e,async()=>{if(name==='session.compact')core++;return {}})}
  register(on,{idleMinTokens:min,minReduction:.05})
  const advance=async ms=>{now+=ms;for(const [id,t] of [...timers])if(t.due<=now){timers.delete(id);t.cb()};for(let i=0;i<50;i++)await new Promise(r=>setImmediate(r))}
- return {dispatch,advance,logs,get calls(){return calls},get core(){return core},get current(){return current},setCache:c=>cache=c,now:()=>now,timers}
+ return {dispatch,advance,logs,get advisoryCount(){return logs.filter(s=>s.startsWith('blackhole: idle cache advisory: ')).length},get calls(){return calls},get core(){return core},get current(){return current},setCache:c=>cache=c,now:()=>now,timers}
 }
 test('native precompute is skipped and no core compaction called',async()=>{
  const h=harness(),r=await h.dispatch('session.compact',{trigger:'precompute',messages:workload()})
@@ -174,24 +174,24 @@ test('archive fault fails closed without invoking native compaction',async()=>{
  const h=harness({failWrite:true}),r=await h.dispatch('session.compact',{trigger:'auto',messages:workload()})
  assert.match(r.skip,/original context retained/);assert.equal(h.core,0)
 })
-test('idle timer compacts once near 5-minute expiry',async()=>{
+test('idle timer advises once near 5-minute expiry without self-dispatch',async()=>{
  const h=harness();await h.dispatch('turn.complete',{})
- await h.advance(269000);assert.equal(h.calls,0)
- await h.advance(1000);assert.equal(h.calls,1);assert.ok(parentOf(h.current))
- await h.advance(3600000);assert.equal(h.calls,1);assert.equal(h.core,0)
+ await h.advance(269000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,0)
+ await h.advance(1000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,1);assert.equal(parentOf(h.current),null)
+ await h.advance(3600000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,1);assert.equal(h.core,0)
 })
 test('new turn cancels idle timer',async()=>{
  const h=harness();await h.dispatch('turn.complete',{});await h.advance(100000)
- await h.dispatch('turn.start',{});await h.advance(3600000);assert.equal(h.calls,0)
+ await h.dispatch('turn.start',{});await h.advance(3600000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,0)
 })
 test('refreshed cache deadline is rearmed without a prompt',async()=>{
  const h=harness();await h.dispatch('turn.complete',{});await h.advance(100000)
  h.setCache({isWarm:true,ttl:'5m',expiresAt:h.now()+300000})
- await h.advance(170000);assert.equal(h.calls,0)
- await h.advance(100000);assert.equal(h.calls,1)
+ await h.advance(170000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,0)
+ await h.advance(100000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,1)
 })
 test('idle context below threshold is ignored',async()=>{
- const h=harness({min:1000000});await h.dispatch('turn.complete',{});await h.advance(270000);assert.equal(h.calls,0)
+ const h=harness({min:1000000});await h.dispatch('turn.complete',{});await h.advance(270000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,0)
 })
 test('agent compact gets separate archive and never calls core',async()=>{
  const h=harness(),r=await h.dispatch('session.compact',{trigger:'auto',messages:workload(),agentId:'agent-1'})
@@ -217,17 +217,17 @@ test('duplicate assistant/user outcomes are not double-counted as new errors',()
 })
 test('1-hour timer fires five minutes before expiry, not every fixed interval',async()=>{
  const h=harness({cacheTtl:'1h'});await h.dispatch('turn.complete',{})
- await h.advance(3299000);assert.equal(h.calls,0)
- await h.advance(1000);assert.equal(h.calls,1)
+ await h.advance(3299000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,0)
+ await h.advance(1000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,1)
 })
 test('precompute veto does not cancel intentional idle timer',async()=>{
  const h=harness();await h.dispatch('turn.complete',{})
  await h.dispatch('session.compact',{trigger:'precompute',messages:workload()})
- await h.advance(270000);assert.equal(h.calls,1)
+ await h.advance(270000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,1)
 })
 test('ending session cancels idle timer',async()=>{
  const h=harness();await h.dispatch('turn.complete',{});await h.dispatch('session.end',{})
- await h.advance(3600000);assert.equal(h.calls,0)
+ await h.advance(3600000);assert.equal(h.calls,0);assert.equal(h.advisoryCount,0)
 })
 test('hook registration and commands do not access a model capability',async()=>{
  const h=harness();await h.dispatch('session.start',{})

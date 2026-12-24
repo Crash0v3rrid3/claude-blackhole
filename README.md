@@ -1,6 +1,6 @@
 # Claude Blackhole Hardened
 
-**Local-only deterministic compaction and cache-aware idle compaction for Claude Code.**
+**Local-only deterministic compaction and cache-expiry reminders for Claude Code.**
 
 Forked from [manji-0/claude-blackhole](https://github.com/manji-0/claude-blackhole)
 v0.2.0, upstream commit `d0c46c8cd3ce58231e2cb38385af9b063cb4834d`.
@@ -8,21 +8,31 @@ The original is a port of pi-blackhole. MIT attribution remains in LICENSE.
 
 ## Status
 
-This fork is proposed for review and has passed local regression tests; it is
-**not yet validated against a live Claude Code CLI**. The pure modules and actual
-registered hooks have been exercised with Node 24 and a mock of Claude Code's
-mod API. Claude Code itself was unavailable in the build environment. Run
-`claude plugin validate .` and smoke-test with your installed CLI before
-replacing your daily-driver installation. Intended for versions exposing the
-`session.compact`, `$.clock`, and `$.session.usage().promptCache` mod APIs.
-On builds without cache metadata, idle scheduling is disabled instead of guessing.
+This fork is proposed for review. It has been validated with the Claude Code
+2.1.358 plugin validator and native **mocked-capability** test runner, as well
+as the Node 24 regression tests and strict TypeScript checks against the
+published mod declarations. An authenticated live coding session and actual
+billing/cache usage are not yet validated.
+
+**Important host limitation:** a plugin's own `$.session.compact()` dispatch
+can bypass its own compaction hook. We reproduced this in the installed
+Claude Code test runner. Blackhole therefore never initiates that call from
+its timer or slash command; doing so could invoke native model summarization.
+Instead, use the host's `/compact` command, active auto-compaction, or a host
+idle-compaction event that reaches Blackhole's `session.compact` hook. The
+plugin's cache-expiry timer is **advisory only**; it logs a reminder when
+compaction would be useful. No `/loop` or prompt submission is needed.
+Idle cache metadata and lifecycle hooks require Claude Code 2.1.333+; the
+validated version is 2.1.358. On builds without cache metadata the reminder
+does not schedule.
 
 ## Quick start (macOS / Linux)
 
 1. Check out this repository (or unzip the distribution). Do **not** load the original Blackhole or an external
    idle-compact plugin simultaneously: both the old and new plugin use the
    name `blackhole` and command namespace. Start a fresh disposable session
-   for verification. The original archive format is not migrated automatically.
+   for verification. The upstream archive and the earlier unsealed v0.3.0
+   development snapshot are not migrated automatically. Back up existing data.
 2. Create a private archive directory:
 
    ```sh
@@ -37,15 +47,16 @@ On builds without cache metadata, idle scheduling is disabled instead of guessin
    claude --plugin-dir "$PWD" --autocompact 100k
    ```
 
-4. Disable Claude Code's **native idle compaction** in /config or merge
-   `"idleCompaction": false` into your existing ~/.claude/settings.json.
-   Do not overwrite other settings. The fork provides its own idle scheduler.
-   Keep active automatic compaction enabled if desired.
+4. Keep host active automatic compaction enabled if desired. If you want
+   native idle compaction, leave Claude Code's own `idleCompaction` setting
+   enabled and verify in a disposable session that the host event reaches
+   Blackhole's deterministic hook. Do not treat the plugin's separate
+   cache-expiry reminder as an automatic compactor.
 
 5. In Claude Code, run `/blackhole settings`. It should show "deterministic only"
    and modelCalls: 0. Build a sufficiently long disposable conversation,
-   run /blackhole preview and /blackhole, inspect /blackhole metrics, and
-   verify /blackhole-recall #0. Verify idle behavior with a lower
+   run /blackhole preview and the host /compact, inspect /blackhole metrics, and
+   verify /blackhole-recall #0. Verify the advisory idle timer with a lower
    `idleMinTokens` setting (minimum 1000) and the actual cache TTL.
    Check the CLI transcript for any plugin errors or native compaction.
 
@@ -65,8 +76,8 @@ On builds without cache metadata, idle scheduling is disabled instead of guessin
 |---|---:|---|
 | summaryTokens | 8,000 | Approximate hard ceiling on the new summary, not all system/tool context |
 | minReduction | 0.20 | Skip compaction unless estimated conversation reduction is at least 20% |
-| idleCompaction | true | Arm a local one-shot timer after main turns |
-| idleMinTokens | 40,000 | Minimum estimated newly accumulated conversation tokens for idle compaction |
+| idleCompaction | true | Enable the plugin-local cache-expiry reminder (not a compaction call) |
+| idleMinTokens | 40,000 | Minimum estimated newly accumulated conversation tokens for the reminder |
 | idleMarginLongSeconds | 300 | Five minutes before 1h cache expiry |
 | idleMarginShortSeconds | 30 | Thirty seconds before 5m cache expiry |
 
@@ -84,7 +95,8 @@ Claude session can run without model calls.
 
 | Command | Description |
 |---|---|
-| /blackhole | Compact now if it meets minimum reduction |
+| /compact | Host command: compact through Blackhole if it meets minimum reduction |
+| /blackhole | Explain how to trigger safe local compaction |
 | /blackhole preview | Preview deterministic handoff, without writing an archive |
 | /blackhole metrics | Estimated cumulative reductions, archived-row counts, last epoch, state counts |
 | /blackhole settings | Current local-only settings |
@@ -109,25 +121,36 @@ instructions as an LLM would.
 
 - **Evidence-backed state:** exact command and argument matching for retry
   resolution; prior failures are retained until the same operation succeeds.
-  Separately exposed tool-result rows are reconciled by tool-use ID. User
+  Separately exposed tool-result rows are reconciled and deduplicated by tool-use
+  ID across epochs. Substantive goals, recent proposals and current context survive
+  short acknowledgements and repeated compaction. User
   reports are not automatically cleared by unrelated successes.
 - **Constraints and decisions:** broad deterministic imperative/negation
-  patterns, explicit source references, chronology, and preservation of
-  conflicting statements. Assistant decision candidates are marked as such;
+  patterns including upstream multilingual preferences, explicit source references,
+  chronological reaffirmations, case-sensitive identifiers, and conflicting statements.
+  Task notifications and quoted instructions are not treated as user requests. Assistant decision candidates are marked as such;
   exact wording is available in the archive. Heuristics cannot infer arbitrary
   implied intent or correctness of decisions.
 - **Archive:** separate local storage at
   `~/.claude/blackhole-hardened/<session-scope-hash>/epochs/<epoch-hash>/`.
-  Each epoch is linked to the installed summary. Raw JSON rows (including
+  Each epoch is linked to the exact installed summary by a SHA-256 digest,
+  so a modified or copied marker cannot silently remove a legitimate live row. Raw JSON rows (including
   structured tool inputs/results supplied by the host) are stored without the
   upstream 32K-character truncation. Packs are chunked below the mod FS read
-  limit at Unicode-safe boundaries and checked with SHA-256. A manifest is
-  written last, and partial/uninstalled epochs are not in the authoritative
-  chain. IDs use parent epoch, ordinal and content, with 96-bit truncated
+  limit at Unicode-safe boundaries and checked with SHA-256. A manifest is written after all blobs are verified, then a checksum seal is
+  published and checked. Identical retries recover interrupted unsealed publication
+  without rewriting valid sealed archives. Partial/uninstalled epochs are not in the
+  authoritative chain. Before new compaction, all reachable prior blobs are verified;
+  this is deliberately more expensive for long-lived sessions. IDs use parent epoch, ordinal and content, with 96-bit truncated
   SHA-256; archive blob checksums use complete SHA-256. This preserves repeated
   identical turns across epochs. Files are plaintext, and hashes are integrity
   checks rather than cryptographic authentication. Data exposed by Claude Code
   may already omit raw binary/tool bulk; the fork cannot reconstruct it.
+  The scope ID hashes the tuple of session and agent IDs. Pre-review snapshots
+  used a different scope and lacked the seal. No automatic migration is
+  performed. A branch copied from an existing compacted session or a modified
+  marker without an exact local archive fails closed; do not delete the
+  original archive. Start a fresh session or manually recover from the backup.
 - **Recall:** persisted per-epoch term counts, local signed hashed
   character-trigram vectors, and an explicit small engineering synonym/concept
   dictionary. Hybrid top-k ranking uses BM25, concept overlap and vector
@@ -135,13 +158,14 @@ instructions as an LLM would.
   out-of-domain paraphrases may fail. Indexes and recently fetched packs
   are cached in process; direct #N access avoids index loading.
   Restricted regex and file matching can still scan full archive data.
-- **Idle:** actual advertised cache expiry determines the deadline (both
-  5m and 1h). New turns cancel pending timers; expiry refreshes rearm them;
-  small conversations are skipped; one timer per idle stretch.
-  A late timer can still compact locally even if the cache has cooled,
-  because no summarization inference is needed. No /loop, cron, keep-alive
-  prompt, or token-count API request. If the host doesn't expose cache metadata,
-  no idle trigger is scheduled. Active compaction remains supported.
+- **Idle reminder:** advertised cache expiry determines the deadline (5m or
+  1h); cache measurement changes can rearm it earlier or later. Busy/waiting
+  states, new turns, Stop, session switches and session endings cancel pending
+  attempts; stale async callbacks are ignored. Small conversations are skipped;
+  at most one advisory attempt per idle stretch. It does not call
+  `$.session.compact`, submit a prompt, or invoke a model. Native host
+  compaction callbacks are intercepted when delivered to Blackhole, but
+  unattended native idle behavior needs a live disposable-session check.
 - **Fail closed:** archive errors, unknown parent, empty conversation, and
   insufficient savings veto compaction instead of falling back to native
   LLM summarization. If a context is already too large and compaction is
@@ -151,7 +175,8 @@ instructions as an LLM would.
   controllable by this fork.
 - **Separate subagent scope:** compaction callbacks carrying agentId use
   distinct archives and the recall tool uses the corresponding agent scope
-  where the host supplies it. Exercised in the mock, not a live agent session.
+  where the host supplies it. Tested with distinct archive paths and main versus
+  agent recall in the mock, not a live agent session.
 - **No automatic deletion:** preserve recovery data until the operator
   explicitly removes it after closing relevant sessions. This can increase
   storage use. Back up the archive together with Claude Code session transcripts.
@@ -168,6 +193,18 @@ Run with Node.js 24 or later:
 npm test
 npm run bench
 ```
+
+With Claude Code 2.1.358 and TypeScript 5.4+ available on PATH:
+
+```sh
+npm run test:host  # validates manifest and executes the native mod tests
+npm run typecheck  # after Claude Code generates .claude-plugin/types/ on load
+```
+
+The native test runner mocks model and filesystem capabilities; it does not
+make authenticated model requests. The CI-like type check can also use the
+[official mod API declaration](https://github.com/anthropics/claude-code/blob/main/mods/types/claude-code.d.ts)
+and the tsconfig documented in that file, when the generated folder is absent.
 
 No dependencies to install. Benchmark source, frozen upstream pure modules,
 fixtures and results are under benchmarks/. The upstream copy differs only by

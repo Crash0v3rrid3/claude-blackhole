@@ -8,8 +8,8 @@ import { compact, RecallService, defaults } from '../hooks/engine-v1.ts'
 import { buildIndex, HybridIndex } from '../hooks/hybrid.ts'
 import { updateState, emptyState } from '../hooks/state-v1.ts'
 import { estimateTokens } from '../hooks/text.ts'
-import { toEntries, buildSections, mergeSections, formatSummary } from './upstream/vcc.ts'
-import { archiveEntries, corpus, saveSections } from './upstream/store.ts'
+import { toEntries, buildSections, mergeSections, formatSummary, isSummaryText } from './upstream/vcc.ts'
+import { archiveEntries, corpus, loadSections, saveSections } from './upstream/store.ts'
 import { recall } from './upstream/recall.ts'
 import { emptyLedger } from './upstream/memory.ts'
 import { hashId } from './upstream/text.ts'
@@ -27,7 +27,9 @@ async function original(m,dir){
  const io=origIo(dir,m)
  await archiveEntries(io,toEntries(m),1)
  const all=await corpus(io,m), keys=new Set(toEntries(m).map(e=>e.key))
- const sections=buildSections(all.filter(e=>keys.has(e.key)),cwd)
+ const previous=m.find(row=>isSummaryText(row.text)), stored=await loadSections(io)
+ const prior=previous&&stored?.hash===hashId(previous.text)?stored.sections:undefined
+ const sections=mergeSections(prior,buildSections(all.filter(e=>keys.has(e.key)),cwd))
  const summary=formatSummary({sections});await saveSections(io,{hash:hashId(summary),sections})
  return {summary,io}
 }
@@ -45,9 +47,34 @@ async function measure(name,m){
  }
  return {name,input_tokens_est:size,original_summary_tokens_est:oldAfter,hardened_summary_tokens_est:newAfter,original_reduction_pct:round(100*(1-oldAfter/size)),hardened_reduction_pct:round(100*(1-newAfter/size)),original_median_ms:round(median(oldTimes)),hardened_median_ms:round(median(newTimes)),original_archive_bytes:median(oldBytes),hardened_archive_bytes:median(newBytes),original_recall_ms:round(median(oldRecallMs)),hardened_cold_recall_ms:round(median(newColdMs)),hardened_warm_recall_ms:round(median(newWarmMs))}
 }
+// Repeated compaction of one progressively archived session. Use the same
+// new rows on both sides and retain each implementation's own prior summary.
+// This exposes the cost of verifying all reachable history before replacement.
+async function measureEpochs(){
+ const rows=tools(), groups=[rows.slice(0,13),rows.slice(13,25),rows.slice(25,37),rows.slice(37)]
+ const stats=groups.map((group,i)=>({epoch:i+1,new_tokens_est:tokenEstimate(rowsFor(group,null,0)),old:[],next:[],oldSummary:[],newSummary:[],oldDisk:[],newDisk:[]}))
+ for(let i=0;i<repeats;i++){
+  const od=await dirs(join(tmp,'epochs-old-'+i)),nd=await dirs(join(tmp,'epochs-new-'+i)), ar=new Archive(forkIo(nd))
+  let oldMessages=[], newMessages=[]
+  for(let j=0;j<groups.length;j++){
+   const group=groups[j], s=stats[j]
+   let start=performance.now()
+   const o=await original([...oldMessages,...group],od)
+   s.old.push(performance.now()-start);s.oldSummary.push(estimateTokens(o.summary));s.oldDisk.push(await sumSize(od))
+   oldMessages=[u(o.summary)]
+   start=performance.now()
+   const h=await compact(ar,[...newMessages,...group],cfg,'manual',j+1,'',cwd)
+   if(!h.messages)throw Error(h.skip)
+   s.next.push(performance.now()-start);s.newSummary.push(h.tokensAfter);s.newDisk.push(await sumSize(nd));newMessages=h.messages
+  }
+ }
+ return stats.map(s=>({epoch:s.epoch,new_tokens_est:s.new_tokens_est,original_median_ms:round(median(s.old)),hardened_median_ms:round(median(s.next)),original_summary_tokens_est:median(s.oldSummary),hardened_summary_tokens_est:median(s.newSummary),original_archive_bytes:median(s.oldDisk),hardened_archive_bytes:median(s.newDisk)}))
+}
+
 try{
  const workloads=[]
  for(const [name,m] of [['tool-heavy',tools()],['long-discussion',discussion()],['mixed-coding',mixed()]]){const row=await measure(name,m);workloads.push(row);console.log(JSON.stringify(row))}
+ const multiEpoch=await measureEpochs();console.log(JSON.stringify({multi_epoch:multiEpoch}))
  const m=recallFixture(),originalRows=toEntries(m).map((r,index)=>({...r,index})),newRows=rowsFor(m,null,0),index=new HybridIndex(buildIndex(newRows))
  const retrieval=queries.map(([query,expected,kind])=>{
   const old=recall(query,{corpus:originalRows,ledger:emptyLedger(),cwd}),oldMatches=[...old.matchAll(/#(\d+) \[/g)].map(x=>+x[1])
@@ -78,7 +105,7 @@ try{
   repeated_rows_preserved:{original:(await corpus(oi,[])).length,hardened:(await ar.chain(parentOf(h2.messages))).reduce((n,e)=>n+e.count,0),total:4},
   long_output_tail_preserved:{original:toEntries(huge)[1].tools[0].text.includes('MAGIC_TAIL'),hardened:(await ha.row(hr.epoch,1)).message.toolUses[0].text.endsWith('MAGIC_TAIL')}
  }
- const out={upstream_commit:'d0c46c8cd3ce58231e2cb38385af9b063cb4834d',node:process.version,configuration:{repeats,original_OM:'off',hardened:cfg},workloads,accuracy,retrieval,fidelity,additional_model_calls:{original:0,hardened:0},limitations:['synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation','wall time includes local filesystem I/O, archive verification, index build, summary; excludes host/plugin overhead','original recall reloads raw archive, fork cold reads index and relevant packs, warm reuses local in-process cache','retrieval top-k curated small benchmark, not general semantic recall measurement']}
+ const out={upstream_commit:'d0c46c8cd3ce58231e2cb38385af9b063cb4834d',node:process.version,configuration:{repeats,original_OM:'off',hardened:cfg},workloads,multi_epoch:multiEpoch,accuracy,retrieval,fidelity,additional_model_calls:{original:0,hardened:0},limitations:['synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation','wall time includes local filesystem I/O, archive verification, index build, summary; excludes host/plugin overhead','original recall reloads raw archive, fork cold reads index and relevant packs, warm reuses local in-process cache','retrieval top-k curated small benchmark, not general semantic recall measurement','four-epoch workload uses each implementation’s own preceding summary and identical new rows; hardened verifies all reachable archives each epoch']}
  writeFileSync(new URL('./results.json',import.meta.url),JSON.stringify(out,null,2)+'\n')
  console.log(JSON.stringify({accuracy,fidelity},null,2))
 }finally{await rm(tmp,{recursive:true,force:true})}
