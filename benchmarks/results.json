@@ -1,0 +1,300 @@
+{
+  "upstream_commit": "d0c46c8cd3ce58231e2cb38385af9b063cb4834d",
+  "node": "v24.24.0",
+  "configuration": {
+    "repeats": 3,
+    "original_OM": "off",
+    "hardened": {
+      "summaryTokens": 8000,
+      "minReduction": 0.2,
+      "idleMinTokens": 40000,
+      "idleCompaction": true,
+      "idleMarginLongMs": 300000,
+      "idleMarginShortMs": 30000
+    },
+    "tool_result_fixtures": "assistant success omits isError; paired user results contain boolean isError"
+  },
+  "workloads": [
+    {
+      "name": "tool-heavy",
+      "input_tokens_est": 117002,
+      "original_summary_tokens_est": 1443,
+      "hardened_summary_tokens_est": 1484,
+      "original_reduction_pct": 98.77,
+      "hardened_reduction_pct": 98.73,
+      "original_median_ms": 85.62,
+      "hardened_median_ms": 415.73,
+      "original_archive_bytes": 489131,
+      "hardened_archive_bytes": 1640658,
+      "original_recall_ms": 48.58,
+      "hardened_cold_recall_ms": 61.61,
+      "hardened_warm_recall_ms": 61.59
+    },
+    {
+      "name": "long-discussion",
+      "input_tokens_est": 88420,
+      "original_summary_tokens_est": 29004,
+      "hardened_summary_tokens_est": 2672,
+      "original_reduction_pct": 67.2,
+      "hardened_reduction_pct": 96.98,
+      "original_median_ms": 36.13,
+      "hardened_median_ms": 173.98,
+      "original_archive_bytes": 545885,
+      "hardened_archive_bytes": 1052167,
+      "original_recall_ms": 34.24,
+      "hardened_cold_recall_ms": 41.96,
+      "hardened_warm_recall_ms": 15.73
+    },
+    {
+      "name": "mixed-coding",
+      "input_tokens_est": 46891,
+      "original_summary_tokens_est": 3069,
+      "hardened_summary_tokens_est": 1260,
+      "original_reduction_pct": 93.46,
+      "hardened_reduction_pct": 97.31,
+      "original_median_ms": 19.89,
+      "hardened_median_ms": 147.42,
+      "original_archive_bytes": 208966,
+      "hardened_archive_bytes": 772972,
+      "original_recall_ms": 13.67,
+      "hardened_cold_recall_ms": 17.77,
+      "hardened_warm_recall_ms": 16.54
+    }
+  ],
+  "multi_epoch": [
+    {
+      "epoch": 1,
+      "new_tokens_est": 27862,
+      "original_median_ms": 12.52,
+      "hardened_median_ms": 53.74,
+      "original_summary_tokens_est": 578,
+      "hardened_summary_tokens_est": 766,
+      "original_archive_bytes": 117160,
+      "hardened_archive_bytes": 398347
+    },
+    {
+      "epoch": 2,
+      "new_tokens_est": 27975,
+      "original_median_ms": 24.61,
+      "hardened_median_ms": 90.57,
+      "original_summary_tokens_est": 858,
+      "hardened_summary_tokens_est": 1024,
+      "original_archive_bytes": 233936,
+      "hardened_archive_bytes": 828346
+    },
+    {
+      "epoch": 3,
+      "new_tokens_est": 28230,
+      "original_median_ms": 20.14,
+      "hardened_median_ms": 104.63,
+      "original_summary_tokens_est": 1138,
+      "hardened_summary_tokens_est": 1282,
+      "original_archive_bytes": 351756,
+      "hardened_archive_bytes": 1293153
+    },
+    {
+      "epoch": 4,
+      "new_tokens_est": 32935,
+      "original_median_ms": 21.03,
+      "hardened_median_ms": 134.59,
+      "original_summary_tokens_est": 1444,
+      "hardened_summary_tokens_est": 1484,
+      "original_archive_bytes": 489136,
+      "hardened_archive_bytes": 1856291
+    }
+  ],
+  "accuracy": {
+    "exact": {
+      "count": 6,
+      "original_top1": 6,
+      "hardened_top1": 6,
+      "original_top3": 6,
+      "hardened_top3": 6
+    },
+    "paraphrase": {
+      "count": 8,
+      "original_top1": 4,
+      "hardened_top1": 8,
+      "original_top3": 4,
+      "hardened_top3": 8
+    },
+    "all": {
+      "count": 14,
+      "original_top1": 10,
+      "hardened_top1": 14,
+      "original_top3": 10,
+      "hardened_top3": 14
+    }
+  },
+  "retrieval": [
+    {
+      "query": "database read-only",
+      "kind": "exact",
+      "expected": 0,
+      "original_top1": 0,
+      "hardened_top1": 0,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "cache TTL",
+      "kind": "exact",
+      "expected": 1,
+      "original_top1": 1,
+      "hardened_top1": 1,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "E_REFUND_49",
+      "kind": "exact",
+      "expected": 7,
+      "original_top1": 7,
+      "hardened_top1": 7,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "src/login.test.ts",
+      "kind": "exact",
+      "expected": 8,
+      "original_top1": 8,
+      "hardened_top1": 8,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "restore_snapshot",
+      "kind": "exact",
+      "expected": 10,
+      "original_top1": 10,
+      "hardened_top1": 10,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "settings.toml",
+      "kind": "exact",
+      "expected": 11,
+      "original_top1": 11,
+      "hardened_top1": 11,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "persistence immutable",
+      "kind": "paraphrase",
+      "expected": 0,
+      "original_top1": null,
+      "hardened_top1": 0,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "time to live",
+      "kind": "paraphrase",
+      "expected": 1,
+      "original_top1": 8,
+      "hardened_top1": 1,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "sign-in credentials",
+      "kind": "paraphrase",
+      "expected": 2,
+      "original_top1": 11,
+      "hardened_top1": 2,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "release rollout",
+      "kind": "paraphrase",
+      "expected": 3,
+      "original_top1": 3,
+      "hardened_top1": 3,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "re-attempt backoff",
+      "kind": "paraphrase",
+      "expected": 4,
+      "original_top1": 4,
+      "hardened_top1": 4,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "response time",
+      "kind": "paraphrase",
+      "expected": 6,
+      "original_top1": null,
+      "hardened_top1": 6,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "erase temporary artifact",
+      "kind": "paraphrase",
+      "expected": 9,
+      "original_top1": 9,
+      "hardened_top1": 9,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "revert migration",
+      "kind": "paraphrase",
+      "expected": 10,
+      "original_top1": 10,
+      "hardened_top1": 10,
+      "original_top3": true,
+      "hardened_top3": true
+    }
+  ],
+  "fidelity": {
+    "constraints": {
+      "original": 1,
+      "hardened": 3,
+      "total": 3
+    },
+    "unrelated_test_failure_preserved": {
+      "original": false,
+      "hardened": true
+    },
+    "resolved_error_cleared": {
+      "original": false,
+      "hardened": true
+    },
+    "repeated_rows_preserved": {
+      "original": 3,
+      "hardened": 4,
+      "total": 4
+    },
+    "long_output_tail_preserved": {
+      "original": false,
+      "hardened": true
+    },
+    "historical_error_log_not_failed_read": {
+      "original": true,
+      "hardened": true
+    },
+    "separate_success_visible_in_summary": {
+      "original": false,
+      "hardened": true
+    }
+  },
+  "additional_model_calls": {
+    "original": 0,
+    "hardened": 0
+  },
+  "limitations": [
+    "synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation",
+    "wall time includes local filesystem I/O, archive verification, index build, summary; single-writer timing adapter simulates host CAS, excludes host/plugin overhead",
+    "original recall reloads raw archive; both hardened cold and warm recall verify relevant durable data, warm reuses the in-process ranker only",
+    "retrieval top-k curated small benchmark, not general semantic recall measurement",
+    "four-epoch workload uses each implementation’s own preceding summary and identical new rows; hardened verifies all reachable archives each epoch"
+  ]
+}

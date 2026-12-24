@@ -11,13 +11,40 @@ export const estimateTokens = (text: string): number => {
   return Math.ceil(cjk + (text.length - cjk) / 4)
 }
 
-export const clip = (text: string, max: number): string =>
-  text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
+/** Rendered text must survive UTF-8 transport exactly, even if source text
+ * contains ill-formed surrogate halves. The raw archive retains original JSON. */
+export const wellFormed = (text:string):string =>
+  text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,'\uFFFD')
+
+const prefix = (text:string,max:number):string => {
+  let end=Math.max(0,Math.min(text.length,Math.floor(max)))
+  if(end>0&&end<text.length&&/[\uD800-\uDBFF]/.test(text[end-1]!)&&/[\uDC00-\uDFFF]/.test(text[end]!))end--
+  return text.slice(0,end)
+}
+
+export const clip = (text: string, max: number): string => {
+  text=wellFormed(text)
+  return text.length<=max?text:max<=0?'':prefix(text,max-1)+'…'
+}
+
+/** Clip at a code-point boundary, including the ellipsis in the budget. */
+export const clipTokens = (text:string,tokens:number):string => {
+  text=wellFormed(text)
+  if(tokens<=0)return ''
+  if(estimateTokens(text)<=tokens)return text
+  let lo=0,hi=text.length
+  while(lo<hi){
+    const m=Math.ceil((lo+hi)/2)
+    if(estimateTokens(prefix(text,m)+'…')<=tokens)lo=m;else hi=m-1
+  }
+  return prefix(text,lo)+'…'
+}
 
 /** Clip at a sentence boundary inside `max` when there is one past the midpoint. */
 export const clipSentence = (text: string, max: number): string => {
+  text=wellFormed(text)
   if (text.length <= max) return text
-  const window = text.slice(0, max)
+  const window = prefix(text,max)
   const cut = Math.max(
     window.lastIndexOf('. '),
     window.lastIndexOf('。'),
@@ -50,7 +77,7 @@ export const hashId = (text: string): string => {
 
 /** Strip ANSI escapes and control characters other than newline and tab. */
 export const sanitize = (text: string): string =>
-  text
+  wellFormed(text)
     // eslint-disable-next-line no-control-regex
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
     // eslint-disable-next-line no-control-regex

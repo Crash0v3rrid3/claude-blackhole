@@ -5,9 +5,9 @@
 // lessons and decisions are kept (a consolidator merges them when their share
 // of the pool overflows); state keeps only the newest; facts go first, since
 // recall can find them again in the archive.
-import type { Entry } from './vcc'
-import { clip, estimateTokens, hashId } from './text'
-import { toolOneLiner } from './vcc'
+import type { Entry } from './vcc.ts'
+import { clip, estimateTokens, hashId } from './text.ts'
+import { toolOneLiner } from './vcc.ts'
 
 export type Relevance = 'critical' | 'high' | 'medium' | 'low'
 export type Kind = 'constraint' | 'lesson' | 'decision' | 'state' | 'fact'

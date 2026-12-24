@@ -5,10 +5,10 @@
 //   sections.json  the last compaction's sections, for merging the next one
 import type { SessionMessage } from 'claude-code'
 
-import type { Ledger } from './memory'
-import type { Entry, Sections } from './vcc'
-import { migrateLedger } from './memory'
-import { toEntries } from './vcc'
+import type { Ledger } from './memory.ts'
+import type { Entry, Sections } from './vcc.ts'
+import { migrateLedger } from './memory.ts'
+import { toEntries } from './vcc.ts'
 
 /** `ids` are the archived entries' ids (hashes of their keys), kept short for the read limit. */
 type Meta = { count: number; segments: number; ids: string[] }
