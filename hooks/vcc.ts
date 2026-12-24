@@ -13,7 +13,7 @@ import {
   nonEmptyLines,
   sanitize,
   stripWrappers,
-} from './text'
+} from './text.ts'
 
 export type EntryTool = {
   name: string

@@ -1,161 +1,182 @@
-# claude-blackhole
+# Claude Blackhole Hardened
 
-A [Claude Code](https://claude.com/claude-code) mod that replaces LLM compaction with a
-deterministic summary, keeps an observational memory of the session, and lets the model
-recall everything that was compacted away. It is a port of
-[pi-blackhole](https://github.com/k0valik/pi-blackhole) to Claude Code's plugin hooks.
+**Local-only deterministic compaction and cache-aware idle compaction for Claude Code.**
 
-> Claude Code's plugin hooks API is early access and may change between releases.
-> This mod was written against Claude Code 2.1.287 and is used with 2.1.289.
+Forked from [manji-0/claude-blackhole](https://github.com/manji-0/claude-blackhole)
+v0.2.0, upstream commit `d0c46c8cd3ce58231e2cb38385af9b063cb4834d`.
+The original is a port of pi-blackhole. MIT attribution remains in LICENSE.
 
-## What it does
+## Status
 
-| Feature | How |
-|---|---|
-| Zero-cost compaction | `session.compact` builds the summary from the transcript without a model call, in well under a second (see [The summary](#the-summary)). |
-| Archive | Every entry is saved before compaction, whole: commands, scripts, file contents and results up to 32k characters a field. Only what is shown (the summary, the observer's input, recall's output) is clipped. |
-| Observational memory | A small worker model keeps typed memory items in the background (see [Memory](#memory)). |
-| Recall | The `recall` tool (`mcp__blackhole__recall`) searches the archive and memory. |
-| Cleanup | After a compaction, data of sessions idle past Claude Code's `cleanupPeriodDays` is removed (see [Data and cleanup](#data-and-cleanup)). |
+This fork is proposed for review and has passed local regression tests; it is
+**not yet validated against a live Claude Code CLI**. The pure modules and actual
+registered hooks have been exercised with Node 24 and a mock of Claude Code's
+mod API. Claude Code itself was unavailable in the build environment. Run
+`claude plugin validate .` and smoke-test with your installed CLI before
+replacing your daily-driver installation. Intended for versions exposing the
+`session.compact`, `$.clock`, and `$.session.usage().promptCache` mod APIs.
+On builds without cache metadata, idle scheduling is disabled instead of guessing.
 
-The summary tells the model to use `recall` for details it no longer holds, so the
-compacted context stays small without making old work unreachable.
+## Quick start (macOS / Linux)
 
-## The summary
+1. Check out this repository (or unzip the distribution). Do **not** load the original Blackhole or an external
+   idle-compact plugin simultaneously: both the old and new plugin use the
+   name `blackhole` and command namespace. Start a fresh disposable session
+   for verification. The original archive format is not migrated automatically.
+2. Create a private archive directory:
 
-Each section is extracted from the conversation, and merged with the previous
-compaction's when there was one:
+   ```sh
+   mkdir -p ~/.claude/blackhole-hardened
+   chmod 700 ~/.claude/blackhole-hardened
+   ```
 
-| Section | What it holds |
-|---|---|
-| Session Goal | The first request, and the latest change of scope. |
-| Files And Changes | Files modified, created and read, including files written through Bash (redirects of `cat`/`echo`/`printf`, `tee`, `sed -i`, Python `write_text`). Task output and `~/.claude` files are left out. |
-| Commits | Commit messages read from the command (`-m`, `-qm`, a heredoc), with the hash when git printed one (`-q` prints none). |
-| Outstanding Context | Recent tool errors no later call settled (a retry of the same program and subcommand settles one), and problems the user reported. A non-zero exit whose output reads as no error (a grep that matched nothing) is left out. |
-| User Preferences | Standing instructions and corrections the user gave ("always use…", "never commit…", "今後は…", "…しないで"). |
-| Brief Transcript | The turns with their `#N` entry indices; the tool calls between them fold into one line of counts and a `#N` range to expand with recall. |
-| Current State | The last request; for a short reply such as "go", the proposal it answers and the last substantive request; a task notification as an event; the last reply and the calls after it, with the result of the last ones that tell an outcome. |
-| Memory | The memory items, by kind. |
+3. From this directory:
 
-## Memory
+   ```sh
+   claude plugin validate .
+   claude --plugin-dir "$PWD" --autocompact 100k
+   ```
 
-After a turn, once unobserved conversation passes `observeAfterTokens`, the worker model
-(Haiku 4.5 by default) reads it and writes memory items, each citing the entries it comes
-from (an uncited item is dropped). An item is one line, asked for under 200 characters.
-Its kind decides how long it lives:
+4. Disable Claude Code's **native idle compaction** in /config or merge
+   `"idleCompaction": false` into your existing ~/.claude/settings.json.
+   Do not overwrite other settings. The fork provides its own idle scheduler.
+   Keep active automatic compaction enabled if desired.
 
-| Kind | What | Lives |
-|---|---|---|
-| constraint | What the user requires, forbids or corrected. | Kept |
-| lesson | What failed, why, and what works instead; how to build and test. | Kept |
-| decision | A choice made, its rationale, the alternatives rejected. | Kept |
-| state | Where the work stands: done, in progress, next, test and CI results. | Newest only |
-| fact | Anything else, such as what was implemented and where. | Dropped first; recall finds it in the archive |
+5. In Claude Code, run `/blackhole settings`. It should show "deterministic only"
+   and modelCalls: 0. Build a sufficiently long disposable conversation,
+   run /blackhole preview and /blackhole, inspect /blackhole metrics, and
+   verify /blackhole-recall #0. Verify idle behavior with a lower
+   `idleMinTokens` setting (minimum 1000) and the actual cache TTL.
+   Check the CLI transcript for any plugin errors or native compaction.
 
-A new item can supersede an older one, which retires it. Each kind has a share of
-`observationsPoolMaxTokens`; when a lasting kind (constraint, lesson, decision) outgrows
-its share, one consolidator call merges its items, and anything still over is trimmed,
-lowest relevance and oldest first. A normal cycle is one worker call; `/blackhole-memory`
-shows the worker time per call and for the last cycle.
+6. Once verified, load the local plugin automatically with a shell alias:
 
-## Recall
+   ```sh
+   alias claude-bh='claude --plugin-dir "$HOME/src/claude-blackhole-hardened" --autocompact 100k'
+   ```
 
-`mcp__blackhole__recall` (and `/blackhole-recall <query>`) takes:
+   Alternatively configure `CLAUDE_CODE_PLUGIN_DIRS` in the "env" section of
+   ~/.claude/settings.json, preserving any other plugin directories. Use the
+   actual checkout or extracted path. No npm install is needed by the plugin.
 
-- free text: BM25 search over past messages, tool calls, results and memory (Japanese
-  supported via CJK bigrams)
-- `#N`: expand entry N; `#N:<text>`: the lines of entry N containing the text, commands
-  and scripts included
-- a 12-hex id: a memory item with its source entries and what it replaced
-- `/regex/flags`, and `mode:file <path>` for the entries whose tool calls touched a path
-- filters: `scope:all|history|memory`, `page:N`
+## Defaults
+
+| Setting | Default | Purpose |
+|---|---:|---|
+| summaryTokens | 8,000 | Approximate hard ceiling on the new summary, not all system/tool context |
+| minReduction | 0.20 | Skip compaction unless estimated conversation reduction is at least 20% |
+| idleCompaction | true | Arm a local one-shot timer after main turns |
+| idleMinTokens | 40,000 | Minimum estimated newly accumulated conversation tokens for idle compaction |
+| idleMarginLongSeconds | 300 | Five minutes before 1h cache expiry |
+| idleMarginShortSeconds | 30 | Thirty seconds before 5m cache expiry |
+
+Configure these in /config under Blackhole. The native CLI
+`--autocompact 100k` is separate from idle compaction and is a suggested
+starting value, not a hard requirement.
+
+No OM setting or model selection exists: the observer/consolidator was removed.
+OM-on and OM-off are accepted as informational compatibility commands and do not
+enable inference. All normal main-agent inference and subsequent recall-tool
+turns are still billed/limited as usual. No claim is made that an ordinary
+Claude session can run without model calls.
 
 ## Commands
 
-- `/blackhole` — compact now. `/blackhole <instructions>` passes compaction instructions.
-  Also: `preview` (the summary without compacting), `settings`, `cleanup` (remove idle
-  session data now), `om-on`, `om-off` (memory for this session).
-- `/blackhole-memory` — memory status: items per kind against their share, and worker
-  calls, tokens and time. Also: `view`, `full` (with dropped and superseded items), `run`
-  (observe now).
-- `/blackhole-recall <query>` — the recall tool from the prompt.
-- `/blackhole-export` — write the memory to a Markdown file.
-
-## Settings
-
-Under `/config` (blackhole):
-
-| Setting | Default | |
-|---|---|---|
-| `compaction` | `auto` | `auto`: handle `/compact` and auto-compaction. `manual`: only `/compact` and `/blackhole`. `off`: leave compaction to Claude Code. |
-| `memory` | `true` | Run the memory workers. |
-| `workerModel` | `claude-haiku-4-5-20251001` | Model for the memory workers. |
-| `observeAfterTokens` | `8000` | Unobserved tokens that trigger the observer. |
-| `observationsPoolMaxTokens` | `6000` | Memory size. Each kind has a share (constraint 20%, lesson 30%, decision 25%, state 10%, fact 15%). |
-
-## Install
-
-```sh
-git clone https://github.com/manji-0/claude-blackhole ~/src/claude-blackhole
-claude --plugin-dir ~/src/claude-blackhole
-```
-
-To load it in every session (including ones the desktop app starts), set
-`CLAUDE_CODE_PLUGIN_DIRS` in the `env` block of `~/.claude/settings.json`:
-
-```json
-{ "env": { "CLAUDE_CODE_PLUGIN_DIRS": "~/src/claude-blackhole" } }
-```
-
-Loaded from a folder, the plugin reloads when its files change, sessions already running
-included.
-
-## Data and cleanup
-
-Session data lives under `~/.claude/blackhole/<session id>/`:
-
-| File | |
+| Command | Description |
 |---|---|
-| `meta.json` | Archive bookkeeping: entry count, segments, archived entry ids. |
-| `seg-NNNN.json` | Archived entries, in segments of about 1 MB. |
-| `ledger.json` | The memory items, worker usage and timing. |
-| `sections.json` | The last compaction's sections, merged into the next one. |
-| `memory.md` | Written by `/blackhole-export`. |
+| /blackhole | Compact now if it meets minimum reduction |
+| /blackhole preview | Preview deterministic handoff, without writing an archive |
+| /blackhole metrics | Estimated cumulative reductions, archived-row counts, last epoch, state counts |
+| /blackhole settings | Current local-only settings |
+| /blackhole-memory | Inspect deterministic state (display capped; full state is on disk) |
+| /blackhole-export | Export the full deterministic state to local memory.json |
+| /blackhole-recall query | BM25 + local concept and trigram search |
+| /blackhole-recall #N | Read raw archived row JSON in pages; page:N for additional pages |
+| /blackhole-recall #N:needle | Find a literal within an archived row, with paginated excerpts |
+| /blackhole-recall mode:file path | Find raw tool input containing path |
+| /blackhole-recall /literal/i | Restricted regex: no groups, quantifiers or backreferences |
+| /blackhole cleanup | Informational; automatic file deletion intentionally disabled |
 
-After each compaction, blackhole removes the session directories no file was written in
-for Claude Code's `cleanupPeriodDays` (30 days when unset), so an archive goes when the
-transcript it came from does. The running session is never removed, nor anything not
-named by a session id. The plugin's file API cannot delete, so this runs `rm -rf` through
-`$.process.run`, which Claude Code offers in the CLI only. `/blackhole cleanup` runs it
-now.
+The recall MCP tool has the same name as upstream. Use `#N` for evidence
+references; IDs are 24 hexadecimal characters and differ from upstream IDs.
+A direct retrieval per page has a bounded response size. Use exact entry pages
+to reconstruct a large row rather than assuming its first returned page is all
+of the data. Additional compaction instructions are included as reference text;
+the deterministic algorithm does not interpret arbitrary natural-language
+instructions as an LLM would.
 
-## Upgrading from 0.1
+## Architecture and changes
 
-0.1 kept observations plus a separate layer of reflections. 0.2 migrates such a ledger on
-load and sorts its items into kinds with one worker call, and saves it in the new format,
-which 0.1 cannot read. Back up `~/.claude/blackhole/` first if you may go back. Entries
-archived by 0.1 stay clipped (inputs at 2000 characters, results at 8000).
+- **Evidence-backed state:** exact command and argument matching for retry
+  resolution; prior failures are retained until the same operation succeeds.
+  Separately exposed tool-result rows are reconciled by tool-use ID. User
+  reports are not automatically cleared by unrelated successes.
+- **Constraints and decisions:** broad deterministic imperative/negation
+  patterns, explicit source references, chronology, and preservation of
+  conflicting statements. Assistant decision candidates are marked as such;
+  exact wording is available in the archive. Heuristics cannot infer arbitrary
+  implied intent or correctness of decisions.
+- **Archive:** separate local storage at
+  `~/.claude/blackhole-hardened/<session-scope-hash>/epochs/<epoch-hash>/`.
+  Each epoch is linked to the installed summary. Raw JSON rows (including
+  structured tool inputs/results supplied by the host) are stored without the
+  upstream 32K-character truncation. Packs are chunked below the mod FS read
+  limit at Unicode-safe boundaries and checked with SHA-256. A manifest is
+  written last, and partial/uninstalled epochs are not in the authoritative
+  chain. IDs use parent epoch, ordinal and content, with 96-bit truncated
+  SHA-256; archive blob checksums use complete SHA-256. This preserves repeated
+  identical turns across epochs. Files are plaintext, and hashes are integrity
+  checks rather than cryptographic authentication. Data exposed by Claude Code
+  may already omit raw binary/tool bulk; the fork cannot reconstruct it.
+- **Recall:** persisted per-epoch term counts, local signed hashed
+  character-trigram vectors, and an explicit small engineering synonym/concept
+  dictionary. Hybrid top-k ranking uses BM25, concept overlap and vector
+  similarity. This is *not* a pretrained semantic embedding model and
+  out-of-domain paraphrases may fail. Indexes and recently fetched packs
+  are cached in process; direct #N access avoids index loading.
+  Restricted regex and file matching can still scan full archive data.
+- **Idle:** actual advertised cache expiry determines the deadline (both
+  5m and 1h). New turns cancel pending timers; expiry refreshes rearm them;
+  small conversations are skipped; one timer per idle stretch.
+  A late timer can still compact locally even if the cache has cooled,
+  because no summarization inference is needed. No /loop, cron, keep-alive
+  prompt, or token-count API request. If the host doesn't expose cache metadata,
+  no idle trigger is scheduled. Active compaction remains supported.
+- **Fail closed:** archive errors, unknown parent, empty conversation, and
+  insufficient savings veto compaction instead of falling back to native
+  LLM summarization. If a context is already too large and compaction is
+  vetoed, your request may fail rather than silently invoking the native model.
+  Back up the archive before recovery; remove the mod explicitly if you prefer
+  native behavior. Engine/plugin-policy errors outside the hook are not
+  controllable by this fork.
+- **Separate subagent scope:** compaction callbacks carrying agentId use
+  distinct archives and the recall tool uses the corresponding agent scope
+  where the host supplies it. Exercised in the mock, not a live agent session.
+- **No automatic deletion:** preserve recovery data until the operator
+  explicitly removes it after closing relevant sessions. This can increase
+  storage use. Back up the archive together with Claude Code session transcripts.
+- **No additional LLM calls:** there are no model, HTTP, or subprocess API
+  calls in the live hooks. The only model invocation that might follow a
+  recall is Claude Code's normal main-agent continuation, not a worker.
+  Token counts are local estimates, not provider billing measurements.
 
-## Development
+## Benchmark and tests
+
+Run with Node.js 24 or later:
 
 ```sh
-claude plugin validate .
-claude plugin test .
+npm test
+npm run bench
 ```
 
-Claude Code writes the API's type declarations into `.claude-plugin/types/` when it loads
-the plugin from a folder you own; `tsconfig.json` extends them for type checking
-(`npx -p typescript tsc -p . --noEmit`).
+No dependencies to install. Benchmark source, frozen upstream pure modules,
+fixtures and results are under benchmarks/. The upstream copy differs only by
+explicit .ts import extensions so Node 24 can execute it. Benchmarking uses
+OM-off for upstream and no-model mode for this fork. Three iterations per
+workload; reports medians including actual local filesystem writes,
+verification, summary generation and index construction. Benchmark results
+are synthetic and not a measure of actual task accuracy or Anthropic billing.
+The tailored small recall fixture demonstrates the specific retrieval
+mechanisms, not a generalized semantic retrieval score.
 
-## Differences from pi-blackhole
-
-- Memory workers answer with one JSON completion instead of tool calls.
-- Memory is one layer of typed items (constraint, lesson, decision, state, fact) instead
-  of observations plus reflections.
-- `manual` mode hands auto-compaction back to Claude Code rather than blocking it.
-- Session data is removed with Claude Code's `cleanupPeriodDays`.
-- Sub-agent compaction and cross-project recall are not ported.
-
-## License
-
-MIT. Includes work derived from pi-blackhole, Copyright (c) 2026 k0valik. See [LICENSE](LICENSE).
+See BENCHMARK.md for the measured comparison.

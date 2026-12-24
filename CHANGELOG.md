@@ -41,3 +41,17 @@
 ## 0.1.0 — 2026-10-03
 
 - First release: deterministic compaction, observational memory with reflections, recall.
+
+## 0.3.0 — Hardened local fork
+
+- Replaced the Haiku observer with local evidence-backed deterministic state.
+- Added full exposed-row JSON archives, Unicode-safe chunks, manifest-last
+  writes, SHA-256 verification, stable epoch-scoped identifiers.
+- Reconciled exact retries and separate tool results across compaction epochs.
+- Added persisted hybrid BM25/concept/character-vector indexing and bounded
+  raw-history retrieval pages.
+- Added cache-expiry-aware one-shot idle scheduling, context thresholds,
+  reduction checks, metrics, and fail-closed compaction.
+- Separated agent scopes; disabled destructive automatic cleanup.
+- Added dependency-free regression tests and reproducible original-vs-fork
+  benchmarks. Live Claude Code validation remains outstanding.

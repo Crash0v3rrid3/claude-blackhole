@@ -1,10 +1,10 @@
 // Recall: search and expand the whole session history (archived entries
 // plus the live transcript) and the memory ledger.
-import type { Ledger } from './memory'
-import type { Entry } from './vcc'
-import { renderObservation } from './memory'
-import { clip, searchTokens } from './text'
-import { relativize, toolOneLiner } from './vcc'
+import type { Ledger } from './memory.ts'
+import type { Entry } from './vcc.ts'
+import { renderObservation } from './memory.ts'
+import { clip, searchTokens } from './text.ts'
+import { relativize, toolOneLiner } from './vcc.ts'
 
 export const RECALL_MAX_CHARS = 48000
 const PAGE_SIZE = 8

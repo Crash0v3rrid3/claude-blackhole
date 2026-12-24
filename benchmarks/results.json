@@ -1,0 +1,248 @@
+{
+  "upstream_commit": "d0c46c8cd3ce58231e2cb38385af9b063cb4834d",
+  "node": "v24.24.0",
+  "configuration": {
+    "repeats": 3,
+    "original_OM": "off",
+    "hardened": {
+      "summaryTokens": 8000,
+      "minReduction": 0.2,
+      "idleMinTokens": 40000,
+      "idleCompaction": true,
+      "idleMarginLongMs": 300000,
+      "idleMarginShortMs": 30000
+    }
+  },
+  "workloads": [
+    {
+      "name": "tool-heavy",
+      "input_tokens_est": 117002,
+      "original_summary_tokens_est": 1443,
+      "hardened_summary_tokens_est": 779,
+      "original_reduction_pct": 98.77,
+      "hardened_reduction_pct": 99.33,
+      "original_median_ms": 33.66,
+      "hardened_median_ms": 83.78,
+      "original_archive_bytes": 489131,
+      "hardened_archive_bytes": 772783,
+      "original_recall_ms": 27.72,
+      "hardened_cold_recall_ms": 20.62,
+      "hardened_warm_recall_ms": 1.73
+    },
+    {
+      "name": "long-discussion",
+      "input_tokens_est": 88420,
+      "original_summary_tokens_est": 29004,
+      "hardened_summary_tokens_est": 3390,
+      "original_reduction_pct": 67.2,
+      "hardened_reduction_pct": 96.17,
+      "original_median_ms": 12.58,
+      "hardened_median_ms": 223.01,
+      "original_archive_bytes": 545885,
+      "hardened_archive_bytes": 1049246,
+      "original_recall_ms": 19.04,
+      "hardened_cold_recall_ms": 11.1,
+      "hardened_warm_recall_ms": 0.91
+    },
+    {
+      "name": "mixed-coding",
+      "input_tokens_est": 46891,
+      "original_summary_tokens_est": 3069,
+      "hardened_summary_tokens_est": 1217,
+      "original_reduction_pct": 93.46,
+      "hardened_reduction_pct": 97.4,
+      "original_median_ms": 14.34,
+      "hardened_median_ms": 31.7,
+      "original_archive_bytes": 208966,
+      "hardened_archive_bytes": 365400,
+      "original_recall_ms": 11,
+      "hardened_cold_recall_ms": 7.27,
+      "hardened_warm_recall_ms": 0.8
+    }
+  ],
+  "accuracy": {
+    "exact": {
+      "count": 6,
+      "original_top1": 6,
+      "hardened_top1": 6,
+      "original_top3": 6,
+      "hardened_top3": 6
+    },
+    "paraphrase": {
+      "count": 8,
+      "original_top1": 4,
+      "hardened_top1": 8,
+      "original_top3": 4,
+      "hardened_top3": 8
+    },
+    "all": {
+      "count": 14,
+      "original_top1": 10,
+      "hardened_top1": 14,
+      "original_top3": 10,
+      "hardened_top3": 14
+    }
+  },
+  "retrieval": [
+    {
+      "query": "database read-only",
+      "kind": "exact",
+      "expected": 0,
+      "original_top1": 0,
+      "hardened_top1": 0,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "cache TTL",
+      "kind": "exact",
+      "expected": 1,
+      "original_top1": 1,
+      "hardened_top1": 1,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "E_REFUND_49",
+      "kind": "exact",
+      "expected": 7,
+      "original_top1": 7,
+      "hardened_top1": 7,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "src/login.test.ts",
+      "kind": "exact",
+      "expected": 8,
+      "original_top1": 8,
+      "hardened_top1": 8,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "restore_snapshot",
+      "kind": "exact",
+      "expected": 10,
+      "original_top1": 10,
+      "hardened_top1": 10,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "settings.toml",
+      "kind": "exact",
+      "expected": 11,
+      "original_top1": 11,
+      "hardened_top1": 11,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "persistence immutable",
+      "kind": "paraphrase",
+      "expected": 0,
+      "original_top1": null,
+      "hardened_top1": 0,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "time to live",
+      "kind": "paraphrase",
+      "expected": 1,
+      "original_top1": 8,
+      "hardened_top1": 1,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "sign-in credentials",
+      "kind": "paraphrase",
+      "expected": 2,
+      "original_top1": 11,
+      "hardened_top1": 2,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "release rollout",
+      "kind": "paraphrase",
+      "expected": 3,
+      "original_top1": 3,
+      "hardened_top1": 3,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "re-attempt backoff",
+      "kind": "paraphrase",
+      "expected": 4,
+      "original_top1": 4,
+      "hardened_top1": 4,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "response time",
+      "kind": "paraphrase",
+      "expected": 6,
+      "original_top1": null,
+      "hardened_top1": 6,
+      "original_top3": false,
+      "hardened_top3": true
+    },
+    {
+      "query": "erase temporary artifact",
+      "kind": "paraphrase",
+      "expected": 9,
+      "original_top1": 9,
+      "hardened_top1": 9,
+      "original_top3": true,
+      "hardened_top3": true
+    },
+    {
+      "query": "revert migration",
+      "kind": "paraphrase",
+      "expected": 10,
+      "original_top1": 10,
+      "hardened_top1": 10,
+      "original_top3": true,
+      "hardened_top3": true
+    }
+  ],
+  "fidelity": {
+    "constraints": {
+      "original": 1,
+      "hardened": 3,
+      "total": 3
+    },
+    "unrelated_test_failure_preserved": {
+      "original": false,
+      "hardened": true
+    },
+    "resolved_error_cleared": {
+      "original": false,
+      "hardened": true
+    },
+    "repeated_rows_preserved": {
+      "original": 3,
+      "hardened": 4,
+      "total": 4
+    },
+    "long_output_tail_preserved": {
+      "original": false,
+      "hardened": true
+    }
+  },
+  "additional_model_calls": {
+    "original": 0,
+    "hardened": 0
+  },
+  "limitations": [
+    "synthetic fixtures; estimated token counts; no Claude API calls or real coding-task outcome evaluation",
+    "wall time includes local filesystem I/O, archive verification, index build, summary; excludes host/plugin overhead",
+    "original recall reloads raw archive, fork cold reads index and relevant packs, warm reuses local in-process cache",
+    "retrieval top-k curated small benchmark, not general semantic recall measurement"
+  ]
+}
